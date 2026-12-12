@@ -142,6 +142,19 @@ The `styles` walker is registry-based against WP `theme.json` v3. The same regis
 
 > **Added in 2.5.0** ([#208](https://github.com/ArtisanPack-UI/cms-framework/issues/208)).
 
+### Top-level styles
+
+> **Changed in 2.19.0** ([#479](https://github.com/ArtisanPack-UI/cms-framework/issues/479)).
+
+The top-level `styles.color`, `styles.typography`, `styles.spacing`, `styles.border`, `styles.shadow` and `styles.outline` declarations go in their own `:root :where(body)` rule, after the `:root` rule, as WordPress 6.6+ does. `:root` keeps only custom properties (`--wp--preset--*`, `--wp--custom--*`), so a `styles.typography.fontSize` other than `1rem` no longer changes the `rem` base that every preset and block measures from.
+
+```css
+:root { --wp--preset--color--base: #00022b; /* … */ }
+:root :where(body) { background-color: var(--wp--preset--color--base); font-size: var(--wp--preset--font-size--body); }
+```
+
+**Upgrading from 2.18 or earlier:** an editor canvas that rewrites `:root` to its own wrapper needs to map `:root :where(body)` (and a bare `body`) to the wrapper too, or it loses the top-level styles. visual-editor 1.22.0 does.
+
 ### Specificity
 
 > **Changed in 2.15.0** ([#390](https://github.com/ArtisanPack-UI/cms-framework/issues/390)).

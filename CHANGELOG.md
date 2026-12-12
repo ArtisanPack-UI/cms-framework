@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.19.0] - 2026-12-12
+
+### Fixed
+
+- **Top-level theme styles land on `body`, so a body font size no longer changes the `rem` base** ([#479](https://github.com/ArtisanPack-UI/cms-framework/issues/479)). `GlobalStylesEmitter` printed the top-level `styles.color`, `styles.typography`, `styles.spacing`, `styles.border`, `styles.shadow` and `styles.outline` declarations in the same `:root` rule as the preset custom properties. With a `styles.typography.fontSize` other than `1rem`, the `html` element's font size changed, so every `rem` on the page, including the font-size and spacing presets, was scaled by it, and `body` compounded it again. As in WordPress 6.6+, those declarations now go in their own `:root :where(body)` rule, after the `:root` rule, and `:root` keeps only custom properties (`--wp--preset--*`, `--wp--custom--*`). The emitter's cache schema moves to `v15`, so cached stylesheets rebuild. An editor canvas that rewrites `:root` to its wrapper needs to map `:root :where(body)` to the wrapper too, or it loses the top-level styles.
+
 ## [2.18.0] - 2026-11-04
 
 ### Added

@@ -96,7 +96,7 @@ describe( 'GlobalStylesEmitter::emit()', function (): void {
         expect( $css )->toContain( '--wp--preset--spacing--20: 0.44rem;' );
     } );
 
-    it( 'emits styles.color and styles.typography on :root', function (): void {
+    it( 'emits styles.color and styles.typography on body, not :root (#479)', function (): void {
         $resolved = makeResolved(
             styles: [
                 'color'      => ['background' => '#ffffff', 'text' => '#222222'],
@@ -108,11 +108,70 @@ describe( 'GlobalStylesEmitter::emit()', function (): void {
 
         $css = $this->emitter->emit();
 
-        expect( $css )->toContain( ':root {' )
-            ->and( $css )->toContain( 'background-color: #ffffff;' )
-            ->and( $css )->toContain( 'color: #222222;' )
-            ->and( $css )->toContain( 'font-size: 16px;' )
-            ->and( $css )->toContain( 'font-family: Inter;' );
+        expect( $css )->toContain( ":root :where(body) {\n\tbackground-color: #ffffff;\n\tcolor: #222222;\n\tfont-size: 16px;\n\tfont-family: Inter;\n}" )
+            ->and( $css )->not->toContain( ':root {' );
+    } );
+
+    it( 'keeps presets and custom properties on :root and puts a preset body font size on body (#479)', function (): void {
+        $resolved = makeResolved(
+            settings: [
+                'color'      => ['palette' => [['slug' => 'ink', 'color' => '#111111']]],
+                'typography' => [
+                    'fontSizes'    => [['slug' => 'body', 'size' => '1.125rem'], ['slug' => 'small', 'size' => '0.8125rem']],
+                    'fontFamilies' => [['slug' => 'sans', 'fontFamily' => 'Inter, sans-serif']],
+                ],
+                'custom' => ['lineHeight' => ['body' => '1.6']],
+            ],
+            styles: [
+                'color'      => ['text' => 'var:preset|color|ink'],
+                'typography' => [
+                    'fontSize'   => 'var:preset|font-size|body',
+                    'fontFamily' => 'var:preset|font-family|sans',
+                    'lineHeight' => 'var(--wp--custom--line-height--body)',
+                ],
+            ],
+        );
+
+        $this->resolver->shouldReceive( 'resolve' )->andReturn( $resolved );
+
+        $css = $this->emitter->emit();
+
+        preg_match( '/^:root \{\n(.*?)\n\}/ms', $css, $root );
+        preg_match( '/^:root :where\(body\) \{\n(.*?)\n\}/ms', $css, $body );
+
+        expect( $root )->toHaveCount( 2 )
+            ->and( $body )->toHaveCount( 2 )
+            ->and( $root[1] )->toContain( '--wp--preset--color--ink: #111111;' )
+            ->and( $root[1] )->toContain( '--wp--preset--font-size--body: 1.125rem;' )
+            ->and( $root[1] )->toContain( '--wp--preset--font-size--small: 0.8125rem;' )
+            ->and( $root[1] )->toContain( '--wp--preset--font-family--sans: Inter, sans-serif;' )
+            ->and( $root[1] )->toContain( '--wp--custom--line-height--body: 1.6;' )
+            ->and( $root[1] )->not->toMatch( '/^\s*(?!--)[a-z-]+:/m' )
+            ->and( $body[1] )->toBe( "\tcolor: var(--wp--preset--color--ink);\n\tfont-size: var(--wp--preset--font-size--body);\n\tfont-family: var(--wp--preset--font-family--sans);\n\tline-height: var(--wp--custom--line-height--body);" )
+            ->and( strpos( $css, ':root {' ) )->toBeLessThan( strpos( $css, ':root :where(body) {' ) );
+    } );
+
+    it( 'emits a top-level gradient as the body background (#479)', function (): void {
+        $resolved = makeResolved(
+            styles: [
+                'color' => ['gradient' => 'linear-gradient(135deg, #000000 0%, #ffffff 100%)', 'background' => '#000000'],
+            ],
+        );
+
+        $this->resolver->shouldReceive( 'resolve' )->andReturn( $resolved );
+
+        expect( $this->emitter->emit() )->toContain( ":root :where(body) {\n\tbackground: linear-gradient(135deg, #000000 0%, #ffffff 100%);\n\tbackground-color: #000000;\n}" );
+    } );
+
+    it( 'emits no body rule when there are no top-level styles (#479)', function (): void {
+        $resolved = makeResolved(
+            settings: ['color' => ['palette' => [['slug' => 'ink', 'color' => '#111111']]]],
+            styles: ['elements' => ['link' => ['color' => ['text' => '#0000ff']]]],
+        );
+
+        $this->resolver->shouldReceive( 'resolve' )->andReturn( $resolved );
+
+        expect( $this->emitter->emit() )->not->toContain( ':where(body)' );
     } );
 
     it( 'emits per-element rules for link / heading / button', function (): void {
@@ -352,7 +411,7 @@ describe( 'GlobalStylesEmitter::emit()', function (): void {
         expect( $css )->not->toMatch( '/\.has--gradient-background\b/' );
     } );
 
-    it( 'emits extended border / spacing / typography / shadow declarations on :root (#200)', function (): void {
+    it( 'emits extended border / spacing / typography / shadow declarations on body (#200, #479)', function (): void {
         $resolved = makeResolved(
             styles: [
                 'border' => [
@@ -879,7 +938,7 @@ describe( 'GlobalStylesEmitter cache', function (): void {
         // Cache key carries the schema version so a deploy with a
         // bumped emitter automatically busts every cached entry
         // (Keystone #53). Mirror that here.
-        $cacheKey = 'cms.global-styles.css.v14.test-theme.' . $resolved->contentHash();
+        $cacheKey = 'cms.global-styles.css.v15.test-theme.' . $resolved->contentHash();
         expect( Cache::has( $cacheKey ) )->toBeTrue();
 
         $this->emitter->invalidate();
@@ -2188,6 +2247,6 @@ describe( 'GlobalStylesEmitter CSS filter', function (): void {
         addFilter( 'ap.cmsFramework.globalStyles.css', fn ( string $css ): string => $css . "\n/* host */" );
 
         expect( $this->emitter->emit() )->toBe( $unfiltered . "\n/* host */" )
-            ->and( Cache::get( 'cms.global-styles.css.v14.test-theme.' . $resolved->contentHash() ) )->toBe( $unfiltered );
+            ->and( Cache::get( 'cms.global-styles.css.v15.test-theme.' . $resolved->contentHash() ) )->toBe( $unfiltered );
     } );
 } );
