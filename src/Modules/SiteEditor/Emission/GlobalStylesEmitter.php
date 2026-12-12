@@ -442,13 +442,22 @@ class GlobalStylesEmitter
             $this->gradientCustomProperties( $resolved->settings ),
             $this->shadowCustomProperties( $resolved->settings ),
             $this->settingsCustomProperties( $resolved->settings ),
-            $this->stylesRootDeclarations( $resolved->styles ),
         );
 
         $blocks = $this->fontFaceRules( $resolved->settings, $resolved->theme );
 
         if ( [] !== $rootDeclarations ) {
             $blocks[] = ':root {' . "\n" . $this->formatDeclarations( $rootDeclarations ) . "\n" . '}';
+        }
+
+        // Top-level `styles.*` are element defaults, not presets. WordPress
+        // emits them on `body` and only the presets on `:root`: on `:root`
+        // a top-level `font-size` scales `html`, so every `rem` on the page
+        // changes, and `body` compounds it again (#479).
+        $bodyDeclarations = $this->stylesRootDeclarations( $resolved->styles );
+
+        if ( [] !== $bodyDeclarations ) {
+            $blocks[] = 'body {' . "\n" . $this->formatDeclarations( $bodyDeclarations ) . "\n" . '}';
         }
 
         $elementRules = $this->elementStyleBlocks( $resolved->styles );

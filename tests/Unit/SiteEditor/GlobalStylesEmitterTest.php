@@ -96,7 +96,7 @@ describe( 'GlobalStylesEmitter::emit()', function (): void {
         expect( $css )->toContain( '--wp--preset--spacing--20: 0.44rem;' );
     } );
 
-    it( 'emits styles.color and styles.typography on :root', function (): void {
+    it( 'emits styles.color and styles.typography on body, not :root (#479)', function (): void {
         $resolved = makeResolved(
             styles: [
                 'color'      => ['background' => '#ffffff', 'text' => '#222222'],
@@ -108,11 +108,16 @@ describe( 'GlobalStylesEmitter::emit()', function (): void {
 
         $css = $this->emitter->emit();
 
-        expect( $css )->toContain( ':root {' )
+        expect( $css )->toContain( 'body {' )
             ->and( $css )->toContain( 'background-color: #ffffff;' )
             ->and( $css )->toContain( 'color: #222222;' )
             ->and( $css )->toContain( 'font-size: 16px;' )
             ->and( $css )->toContain( 'font-family: Inter;' );
+
+        // The presets and settings stay on :root; only top-level styles move.
+        preg_match( '/:root \{([^}]*)\}/', $css, $root );
+        expect( $root[1] ?? '' )->not->toContain( 'font-size: 16px' )
+            ->and( $root[1] ?? '' )->not->toContain( 'color: #222222' );
     } );
 
     it( 'emits per-element rules for link / heading / button', function (): void {
