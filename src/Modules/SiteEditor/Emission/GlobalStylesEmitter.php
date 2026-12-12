@@ -115,8 +115,12 @@ class GlobalStylesEmitter
      * v14: move a block's `border` and `shadow` declarations to the inner
      * element visual-editor paints them on (an Image's `<img>`), as the
      * Blade front end does (#449).
+     *
+     * v15: emit top-level `styles.*` declarations on `:root :where(body)`
+     * instead of `:root`, keeping only custom properties on `:root`, so a
+     * body font size no longer changes the `rem` base (#479).
      */
-    private const SCHEMA_VERSION = 'v14';
+    private const SCHEMA_VERSION = 'v15';
 
     /**
      * Visual-editor's block style compiler, whose public
@@ -442,13 +446,32 @@ class GlobalStylesEmitter
             $this->gradientCustomProperties( $resolved->settings ),
             $this->shadowCustomProperties( $resolved->settings ),
             $this->settingsCustomProperties( $resolved->settings ),
-            $this->stylesRootDeclarations( $resolved->styles ),
         );
+
+        // Top-level `styles.*` go on `body`, as WordPress prints the root
+        // block's styles (#479). On `:root` a body font size would change
+        // the `rem` base for every preset and block on the page. Custom
+        // properties among them stay on `:root` with the presets.
+        $bodyDeclarations = [];
+
+        foreach ( $this->stylesRootDeclarations( $resolved->styles ) as $declaration ) {
+            if ( str_starts_with( $declaration[0], '--' ) ) {
+                $rootDeclarations[] = $declaration;
+
+                continue;
+            }
+
+            $bodyDeclarations[] = $declaration;
+        }
 
         $blocks = $this->fontFaceRules( $resolved->settings, $resolved->theme );
 
         if ( [] !== $rootDeclarations ) {
             $blocks[] = ':root {' . "\n" . $this->formatDeclarations( $rootDeclarations ) . "\n" . '}';
+        }
+
+        if ( [] !== $bodyDeclarations ) {
+            $blocks[] = $this->flatSpecificitySelector( 'body' ) . ' {' . "\n" . $this->formatDeclarations( $bodyDeclarations ) . "\n" . '}';
         }
 
         $elementRules = $this->elementStyleBlocks( $resolved->styles );
@@ -1124,8 +1147,9 @@ class GlobalStylesEmitter
 
     /**
      * `styles.color.background`, `styles.color.text`, `styles.typography.fontSize`,
-     * etc. — top-level styles get applied to `:root` so they cascade. Per-block /
-     * per-element styles get their own selectors below. Every value goes
+     * etc. — top-level styles, which {@see self::buildCss()} prints on
+     * `:root :where(body)` so they cascade without changing the `rem` base
+     * (#479). Per-block / per-element styles get their own selectors below. Every value goes
      * through {@see self::declarationValue()}, so one that could break out
      * of the rule is skipped (#385).
      *
