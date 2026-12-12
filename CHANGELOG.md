@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Custom content types and their taxonomies reach the visual editor's Query Loop** ([#483](https://github.com/ArtisanPack-UI/cms-framework/issues/483)). cms-framework registered custom content types as visual-editor resources but nothing else. The Query Loop's Post type picker offered only Posts and Pages, and its Filters panel listed no taxonomies for a custom content type. When visual-editor is installed, the bridge now adds each content type whose model uses `HasBlockContent` to the `ap.visualEditor.query.postTypes` options, under its own slug. It also adds the content type's taxonomies to visual-editor's `ap.visualEditor.taxonomies` registry (visual-editor 1.22.1+), bound to that type through `postTypes`. Taxonomies with `show_in_admin` off are skipped, and host config entries win. Term lists and filtering stay with the host's `ap.visualEditor.terms` and `ap.cmsFramework.query.taxQuery` listeners, since cms-framework doesn't store terms. See [Visual Editor Integration](docs/site-editor/Visual-Editor-Integration.md#content-type-auto-registration).
+
 ## [2.19.0] - 2026-12-12
 
 ### Fixed

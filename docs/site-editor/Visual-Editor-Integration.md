@@ -52,6 +52,8 @@ When visual-editor is installed, `SiteEditorServiceProvider` registers cms-frame
 | `ap.visual-editor.global-styles` | Singleton resolved global styles from `GlobalStylesResolver` |
 | `ap.visual-editor.navigation` | Map of resolved menus by location from `MenuResolver` |
 | `ap.visual-editor.resources` | Auto-registers content types that adopt `HasBlockContent` |
+| `ap.visualEditor.query.postTypes` | Offers those custom content types in the Query Loop's Post type picker (since 2.19.1) |
+| `ap.visualEditor.taxonomies` | Adds those content types' taxonomies to the editor's taxonomy registry (since 2.19.1, visual-editor 1.22.1+) |
 
 All registrations are gated behind `class_exists(VisualEditor::class)` so cms-framework boots cleanly when visual-editor isn't installed.
 
@@ -75,6 +77,13 @@ cms-framework's Site Editor routes don't check these slugs. Since 2.15.0 they ch
 ## Content type auto-registration
 
 Any Eloquent model that adopts `HasBlockContent` is automatically registered into the `ap.visual-editor.resources` filter via cms-framework's bridge code. `Post` and `Page` are registered explicitly; custom content types that adopt the trait are picked up at boot.
+
+Since 2.19.1 the same custom content types are also offered to the Query Loop and Single Content blocks:
+
+- Each one is added to the Query Loop's **Post type** picker under its own slug, labelled with its plural name. That slug is the post type `QueryRuntime` looks up, and visual-editor 1.22.1+ uses it for the Single Content variation too.
+- Each of their taxonomies (rows in `taxonomies`, plus any registered through `ap.taxonomies.registeredTaxonomies`) is added to the editor's taxonomy registry, bound to its content type through `postTypes`, so the Query Loop's Filters panel lists it for that type only. Taxonomies with `show_in_admin` off are left out, and a slug the host lists in `artisanpack.visual-editor.taxonomies` keeps the host's entry.
+
+cms-framework stores taxonomies but not their terms, so term lists and term filtering stay with whatever owns the term tables. It answers the `ap.visualEditor.terms` filter for the term list and `ap.cmsFramework.query.taxQuery` for the filtering.
 
 ## Schema guards
 
