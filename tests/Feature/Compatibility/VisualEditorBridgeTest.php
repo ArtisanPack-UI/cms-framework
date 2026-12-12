@@ -5,6 +5,7 @@ declare( strict_types=1 );
 use ArtisanPackUI\CMSFramework\CMSFrameworkServiceProvider;
 use ArtisanPackUI\CMSFramework\Modules\Blog\Models\Post;
 use ArtisanPackUI\CMSFramework\Modules\ContentTypes\Managers\ContentTypeManager;
+use ArtisanPackUI\CMSFramework\Modules\ContentTypes\Models\Taxonomy;
 use ArtisanPackUI\CMSFramework\Modules\Pages\Models\Page;
 use ArtisanPackUI\CMSFramework\Modules\Users\Models\Permission;
 use ArtisanPackUI\CMSFramework\Tests\Support\TestBlockContentTypeModel;
@@ -245,4 +246,108 @@ test( 'auto-register: a content type that declares editor support but lacks the 
             && str_contains( $message, 'HasBlockContent' ),
         )
         ->once();
+} );
+
+describe( 'query post types and taxonomies (#483)', function (): void {
+    beforeEach( function (): void {
+        removeAllFilters( 'ap.visualEditor.query.postTypes' );
+        removeAllFilters( 'ap.visualEditor.taxonomies' );
+        removeAllFilters( 'ap.taxonomies.registeredTaxonomies' );
+
+        require_once __DIR__ . '/../../Support/VisualEditorClassStub.php';
+
+        $manager = app( ContentTypeManager::class );
+
+        $manager->register( [
+            'name'        => 'Videos',
+            'slug'        => 'videos',
+            'table_name'  => 'videos',
+            'model_class' => TestBlockContentTypeModel::class,
+            'supports'    => ['title', 'editor'],
+        ] );
+
+        $manager->register( [
+            'name'        => 'Plain Things',
+            'slug'        => 'plain',
+            'table_name'  => 'plain',
+            'model_class' => TestPlainContentTypeModel::class,
+            'supports'    => ['title'],
+        ] );
+
+        Taxonomy::create( [
+            'name'              => 'Video Topics',
+            'slug'              => 'video-topic',
+            'content_type_slug' => 'videos',
+        ] );
+
+        Taxonomy::create( [
+            'name'              => 'Plain Tags',
+            'slug'              => 'plain-tag',
+            'content_type_slug' => 'plain',
+        ] );
+
+        Taxonomy::create( [
+            'name'              => 'Hidden Topics',
+            'slug'              => 'hidden-topic',
+            'content_type_slug' => 'videos',
+            'show_in_admin'     => false,
+        ] );
+
+        (new CMSFrameworkServiceProvider( app() ))->registerVisualEditorBridge();
+    } );
+
+    afterEach( function (): void {
+        removeAllFilters( 'ap.visualEditor.query.postTypes' );
+        removeAllFilters( 'ap.visualEditor.taxonomies' );
+        removeAllFilters( 'ap.taxonomies.registeredTaxonomies' );
+    } );
+
+    test( 'offers each editable custom content type as a Query Loop post type', function (): void {
+        $options = applyFilters( 'ap.visualEditor.query.postTypes', [
+            ['value' => 'post', 'label' => 'Posts'],
+            ['value' => 'page', 'label' => 'Pages'],
+        ] );
+
+        expect( $options )->toBe( [
+            ['value' => 'post', 'label' => 'Posts'],
+            ['value' => 'page', 'label' => 'Pages'],
+            ['value' => 'videos', 'label' => 'Videos'],
+        ] );
+    } );
+
+    test( 'keeps an option the host already lists', function (): void {
+        $options = applyFilters( 'ap.visualEditor.query.postTypes', [
+            ['value' => 'videos', 'label' => 'Clips'],
+        ] );
+
+        expect( $options )->toBe( [['value' => 'videos', 'label' => 'Clips']] );
+    } );
+
+    test( 'adds an editable content type\'s taxonomies, bound to that type', function (): void {
+        $taxonomies = applyFilters( 'ap.visualEditor.taxonomies', [
+            'category' => 'Category',
+        ] );
+
+        expect( $taxonomies )->toBe( [
+            'category'    => 'Category',
+            'video-topic' => [
+                'label'     => 'Video Topic',
+                'plural'    => 'Video Topics',
+                'postTypes' => ['videos'],
+            ],
+        ] );
+    } );
+
+    test( 'leaves a taxonomy the host configured alone', function (): void {
+        $taxonomies = applyFilters( 'ap.visualEditor.taxonomies', [
+            'video-topic' => 'Topic',
+        ] );
+
+        expect( $taxonomies )->toBe( ['video-topic' => 'Topic'] );
+    } );
+
+    test( 'passes a non-array value through untouched', function (): void {
+        expect( applyFilters( 'ap.visualEditor.taxonomies', 'nope' ) )->toBe( 'nope' )
+            ->and( applyFilters( 'ap.visualEditor.query.postTypes', null ) )->toBeNull();
+    } );
 } );

@@ -28,6 +28,7 @@ use ArtisanPackUI\CMSFramework\Modules\Blog\Models\Post;
 use ArtisanPackUI\CMSFramework\Modules\Blog\Providers\BlogServiceProvider;
 use ArtisanPackUI\CMSFramework\Modules\ContentTypes\Managers\ContentTypeManager;
 use ArtisanPackUI\CMSFramework\Modules\ContentTypes\Providers\ContentTypesServiceProvider;
+use ArtisanPackUI\CMSFramework\Modules\ContentTypes\Support\VisualEditorContentTypeBridge;
 use ArtisanPackUI\CMSFramework\Modules\Core\Providers\CoreServiceProvider;
 use ArtisanPackUI\CMSFramework\Modules\DynamicContent\Providers\DynamicContentServiceProvider;
 use ArtisanPackUI\CMSFramework\Modules\Notifications\Providers\NotificationServiceProvider;
@@ -271,10 +272,15 @@ class CMSFrameworkServiceProvider extends ServiceProvider
      * key collision (visual-editor itself merges static config over
      * filter results — see plan 12 §4.1).
      *
+     * Custom content types are also offered as Query Loop post types, and
+     * their taxonomies added to the editor's taxonomy registry, through
+     * {@see VisualEditorContentTypeBridge}.
+     *
      * Public so tests (and other runtime callers) can re-trigger the
      * registration after stubbing the gate or mutating filter callbacks.
      *
      * @since 2.0.0
+     * @since 2.19.1 Contributes Query Loop post types and taxonomies.
      */
     public function registerVisualEditorBridge(): void
     {
@@ -291,6 +297,17 @@ class CMSFrameworkServiceProvider extends ServiceProvider
 
         addFilter( 'ap.visual-editor.resources', function ( array $resources ): array {
             return $this->autoRegisterCustomContentTypes( $resources );
+        } );
+
+        // #483 — offer the same custom content types in the Query Loop's
+        // post-type picker, and their taxonomies in the editor's taxonomy
+        // registry (visual-editor 1.22.1+; inert on older editors).
+        addFilter( 'ap.visualEditor.query.postTypes', function ( mixed $options ): mixed {
+            return $this->app->make( VisualEditorContentTypeBridge::class )->queryPostTypes( $options );
+        } );
+
+        addFilter( 'ap.visualEditor.taxonomies', function ( mixed $taxonomies ): mixed {
+            return $this->app->make( VisualEditorContentTypeBridge::class )->taxonomies( $taxonomies );
         } );
 
         $this->registerVisualEditorPermissions();
