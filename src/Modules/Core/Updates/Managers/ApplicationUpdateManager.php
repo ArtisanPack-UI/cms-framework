@@ -15,11 +15,13 @@ use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Enums\UpdateType;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Exceptions\UpdateException;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Jobs\PerformUpdateJob;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Support\ArchiveChecksum;
+use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Support\HostComposerLock;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Support\UpdateStateStore;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Support\WebOpcacheResetter;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\UpdateChecker;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\UpdateCheckerFactory;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\ValueObjects\UpdateInfo;
+use Closure;
 use Composer\InstalledVersions;
 use Illuminate\Bus\UniqueLock;
 use Illuminate\Contracts\Bus\Dispatcher;
@@ -167,6 +169,14 @@ class ApplicationUpdateManager
     protected bool $shutdownGuardArmed = false;
 
     /**
+     * Whether this instance holds the host Composer lock, so the automatic
+     * rollback inside an update does not try to take it again (#489).
+     *
+     * @since 2.19.2
+     */
+    protected bool $holdsHostComposerLock = false;
+
+    /**
      * Check for available updates.
      *
      * @since 1.0.0
@@ -233,6 +243,8 @@ class ApplicationUpdateManager
         // step-1 `down`, serving traffic mid-extraction.
         $lock = $this->acquireUpdateLock();
 
+        $this->holdsHostComposerLock = true;
+
         try {
             $updateInfo = $this->checkForUpdate();
 
@@ -264,6 +276,7 @@ class ApplicationUpdateManager
 
             return $this->runUpdateSteps( $targetVersion, $updateInfo );
         } finally {
+            $this->holdsHostComposerLock = false;
             $this->releaseUpdateLock( $lock );
         }
     }
@@ -647,7 +660,11 @@ class ApplicationUpdateManager
      * still written, then the failures are logged, recorded for
      * `update:status`, and thrown together (#477).
      *
+     * Holds the host Composer lock while it runs, and is refused while another
+     * update, rollback or plugin package install holds it (#489).
+     *
      * @since 1.0.0
+     * @since 2.19.2 Takes the host Composer lock.
      *
      * @param  string  $backupPath  Path to backup ZIP
      *
@@ -659,6 +676,105 @@ class ApplicationUpdateManager
         // execution-time ceiling as the update itself when invoked over HTTP.
         $this->raiseExecutionLimits();
 
+        $this->withRollbackLock( fn () => $this->restoreBackup( $backupPath ) );
+    }
+
+    /**
+     * Run a callback while holding the host Composer lock for a rollback.
+     *
+     * For a caller that has more to do to the application tree once
+     * `rollback()` returns, as `update:rollback` does. When this instance
+     * already holds the lock, the callback just runs.
+     *
+     * @since 2.19.2
+     *
+     * @template TReturn
+     *
+     * @param  Closure(): TReturn  $callback  Work to do under the lock.
+     *
+     * @throws UpdateException When another operation holds the lock.
+     *
+     * @return TReturn The callback's return value.
+     */
+    public function withRollbackLock( Closure $callback ): mixed
+    {
+        if ( $this->holdsHostComposerLock ) {
+            return $callback();
+        }
+
+        $lock = $this->acquireHostComposerLock();
+
+        $this->holdsHostComposerLock = true;
+
+        try {
+            return $callback();
+        } finally {
+            $this->holdsHostComposerLock = false;
+            $this->releaseUpdateLock( $lock );
+        }
+    }
+
+    /**
+     * Clear the update check cache.
+     *
+     * @since 1.0.0
+     */
+    public function clearCache(): void
+    {
+        $this->getUpdateChecker()->clearCache();
+    }
+
+    /**
+     * Remove extraction additions the persisted ledger recorded, for a manual
+     * rollback in a fresh process.
+     *
+     * `handleUpdateFailure()` still has the in-memory ledger and calls
+     * {@see removeExtractionAdditions()} directly. The manual
+     * `update:rollback` path runs in a new process where that ledger is empty,
+     * so this reloads it from the state file (written by `extractUpdate()`)
+     * before removing — turning the automatic-only #272 cleanup into one the
+     * manual path performs too. Every path is re-validated by
+     * `removeExtractionAdditions()` (exclusion list, regular-file check,
+     * containment), so a stale or tampered ledger entry is safe to process.
+     *
+     * @since 2.8.0
+     */
+    public function removeOrphanedExtractionAdditions(): void
+    {
+        $this->loadExtractionAdditions();
+
+        $this->removeExtractionAdditions();
+    }
+
+    /**
+     * Load the persisted extraction ledger when this process has none.
+     *
+     * @since 2.19.2
+     */
+    protected function loadExtractionAdditions(): void
+    {
+        if ( ! empty( $this->extractionAdditions ) ) {
+            return;
+        }
+
+        $persisted = $this->updateState()['extraction_additions'] ?? null;
+
+        if ( is_array( $persisted ) ) {
+            $this->extractionAdditions = array_values( array_filter( $persisted, 'is_string' ) );
+        }
+    }
+
+    /**
+     * Restore a backup under an already-held host Composer lock.
+     *
+     * @since 2.19.2
+     *
+     * @param  string  $backupPath  Path to backup ZIP.
+     *
+     * @throws UpdateException
+     */
+    protected function restoreBackup( string $backupPath ): void
+    {
         if ( ! File::exists( $backupPath ) ) {
             throw UpdateException::rollbackFailed( "Backup not found: {$backupPath}" );
         }
@@ -668,6 +784,10 @@ class ApplicationUpdateManager
         if ( true !== $zip->open( $backupPath ) ) {
             throw UpdateException::rollbackFailed( 'Could not open backup ZIP' );
         }
+
+        // Read before the restore: queueing an update while it runs replaces
+        // the record, and the list of files to remove with it (#489).
+        $this->loadExtractionAdditions();
 
         try {
             // The restore is about to rewrite PHP files, so a reset recorded by
@@ -732,44 +852,6 @@ class ApplicationUpdateManager
         // above all the one that ran `PerformUpdateJob`, so stop them running
         // it now the snapshot is back (#457).
         $this->restartQueueWorkers( 'rolling back the update' );
-    }
-
-    /**
-     * Clear the update check cache.
-     *
-     * @since 1.0.0
-     */
-    public function clearCache(): void
-    {
-        $this->getUpdateChecker()->clearCache();
-    }
-
-    /**
-     * Remove extraction additions the persisted ledger recorded, for a manual
-     * rollback in a fresh process.
-     *
-     * `handleUpdateFailure()` still has the in-memory ledger and calls
-     * {@see removeExtractionAdditions()} directly. The manual
-     * `update:rollback` path runs in a new process where that ledger is empty,
-     * so this reloads it from the state file (written by `extractUpdate()`)
-     * before removing — turning the automatic-only #272 cleanup into one the
-     * manual path performs too. Every path is re-validated by
-     * `removeExtractionAdditions()` (exclusion list, regular-file check,
-     * containment), so a stale or tampered ledger entry is safe to process.
-     *
-     * @since 2.8.0
-     */
-    public function removeOrphanedExtractionAdditions(): void
-    {
-        if ( empty( $this->extractionAdditions ) ) {
-            $persisted = $this->updateState()['extraction_additions'] ?? null;
-
-            if ( is_array( $persisted ) ) {
-                $this->extractionAdditions = array_values( array_filter( $persisted, 'is_string' ) );
-            }
-        }
-
-        $this->removeExtractionAdditions();
     }
 
     /**
@@ -1306,11 +1388,6 @@ class ApplicationUpdateManager
     /**
      * Take the exclusive update lock, or refuse to start.
      *
-     * `flock` on a sentinel beside the state file — deliberately not a cache
-     * lock, since step 8 runs `cache:clear` and would drop it mid-run. The
-     * lock covers same-host concurrency, which is the realistic case here: the
-     * updater rewrites `base_path()` on the machine it runs on.
-     *
      * The recorded PID is the second line of defence. #256 added exactly the
      * artifact a mutex needs — a persistent `in_progress` marker carrying the
      * PID that wrote it — and never consulted it. A stale `in_progress` from a
@@ -1319,7 +1396,7 @@ class ApplicationUpdateManager
      *
      * @since 2.7.1
      *
-     * @throws UpdateException When another update is already running.
+     * @throws UpdateException When another operation holds the lock.
      *
      * @return resource|null The held lock handle to pass to
      *                       releaseUpdateLock(), or null when locking was
@@ -1327,56 +1404,11 @@ class ApplicationUpdateManager
      */
     protected function acquireUpdateLock()
     {
-        $path = $this->state()->path() . '.lock';
-
-        // On a fresh install the state directory does not exist yet — the
-        // store creates it lazily on its first write, which happens *after*
-        // this point. Without this, the very first update on a host would
-        // silently run unlocked.
-        $directory = dirname( $path );
-
-        if ( ! File::isDirectory( $directory ) ) {
-            try {
-                File::makeDirectory( $directory, 0700, true );
-            } catch ( Throwable $e ) {
-                // Fall through to the fopen failure path below, which logs
-                // and proceeds without concurrency protection.
-            }
-        }
-
-        $handle = @fopen( $path, 'cb' );
-
-        if ( false === $handle ) {
-            // The file lock is unavailable, but the state marker still records
-            // whether another run is live. Consult it before proceeding: an
-            // unwritable lock file must not become a licence to run a second
-            // concurrent update over the same tree.
-            $recordedPid = $this->runningUpdatePid();
-
-            if ( null !== $recordedPid ) {
-                throw UpdateException::updateAlreadyRunning( $recordedPid );
-            }
-
-            // An unwritable state directory already degrades the step marker
-            // to best-effort; it must not also block updates outright.
-            Log::warning( 'cms-framework: could not open the update lock file; proceeding without concurrency protection.', [
-                'path' => $path,
-            ] );
-
-            return null;
-        }
-
-        if ( ! flock( $handle, LOCK_EX | LOCK_NB ) ) {
-            fclose( $handle );
-
-            throw UpdateException::updateAlreadyRunning( $this->runningUpdatePid() );
-        }
-
-        $recordedPid = $this->runningUpdatePid();
+        $handle      = $this->acquireHostComposerLock();
+        $recordedPid = null === $handle ? null : $this->runningUpdatePid();
 
         if ( null !== $recordedPid ) {
-            flock( $handle, LOCK_UN );
-            fclose( $handle );
+            $this->releaseUpdateLock( $handle );
 
             throw UpdateException::updateAlreadyRunning( $recordedPid );
         }
@@ -1385,20 +1417,67 @@ class ApplicationUpdateManager
     }
 
     /**
+     * Take the lock shared by updates, rollbacks and plugin package installs.
+     *
+     * A rollback uses this without the recorded-PID check acquireUpdateLock()
+     * adds. It is how an operator recovers from a killed update, and once the
+     * lock is free a marker whose PID looks alive is most likely stale, with
+     * the PID reused by another process.
+     *
+     * @since 2.19.2
+     *
+     * @throws UpdateException When another operation holds the lock.
+     *
+     * @return resource|null The held lock handle, or null when the lock file
+     *                       could not be opened and the run is unprotected.
+     */
+    protected function acquireHostComposerLock()
+    {
+        $lock   = new HostComposerLock( $this->state() );
+        $handle = $lock->open();
+
+        if ( null !== $handle && $lock->lock( $handle ) ) {
+            return $handle;
+        }
+
+        $recordedPid = $this->runningUpdatePid();
+
+        if ( null !== $handle ) {
+            $lock->release( $handle );
+
+            throw null !== $recordedPid
+                ? UpdateException::updateAlreadyRunning( $recordedPid )
+                : UpdateException::hostComposerBusy();
+        }
+
+        // The file lock is unavailable, but the state marker still records
+        // whether another run is live. Consult it before proceeding: an
+        // unusable lock file must not become a licence to run a second
+        // concurrent update over the same tree.
+        if ( null !== $recordedPid ) {
+            throw UpdateException::updateAlreadyRunning( $recordedPid );
+        }
+
+        // An unwritable state directory already degrades the step marker
+        // to best-effort; it must not also block updates outright.
+        Log::warning( 'cms-framework: could not open the update lock file; proceeding without concurrency protection.', [
+            'path' => $lock->path(),
+        ] );
+
+        return null;
+    }
+
+    /**
      * Release the update lock.
      *
      * @since 2.7.1
      *
-     * @param  resource|null  $handle  Handle returned by acquireUpdateLock().
+     * @param  resource|null  $handle  Handle returned by acquireUpdateLock()
+     *                                 or acquireHostComposerLock().
      */
     protected function releaseUpdateLock( $handle ): void
     {
-        if ( ! is_resource( $handle ) ) {
-            return;
-        }
-
-        flock( $handle, LOCK_UN );
-        fclose( $handle );
+        ( new HostComposerLock( $this->state() ) )->release( $handle );
     }
 
     /**
@@ -1414,41 +1493,7 @@ class ApplicationUpdateManager
      */
     protected function runningUpdatePid(): ?int
     {
-        $state = $this->updateState();
-
-        if ( null === $state ) {
-            return null;
-        }
-
-        $status = UpdateRunStatus::tryFrom( is_string( $state['status'] ?? null ) ? $state['status'] : '' );
-
-        if ( UpdateRunStatus::InProgress !== $status ) {
-            return null;
-        }
-
-        $pid = $state['pid'] ?? null;
-
-        if ( ! is_int( $pid ) || $pid <= 0 || $pid === getmypid() ) {
-            return null;
-        }
-
-        // `posix_kill( $pid, 0 )` is the liveness probe; without the extension
-        // we cannot tell a live run from a stale marker, and refusing would be
-        // the safer of the two errors.
-        if ( ! function_exists( 'posix_kill' ) ) {
-            return $pid;
-        }
-
-        if ( posix_kill( $pid, 0 ) ) {
-            return $pid;
-        }
-
-        // `posix_kill` returns false both for a dead process (ESRCH) and for a
-        // live process this user may not signal (EPERM = 1) — the exact case
-        // of a root `auto_update` cron run versus a `www-data` queue worker.
-        // Only ESRCH means the run is gone; EPERM proves it still exists, so
-        // reconciliation must treat it as alive and leave the healthy run be.
-        return 1 === posix_get_last_error() ? $pid : null;
+        return $this->state()->runningPid();
     }
 
     /**

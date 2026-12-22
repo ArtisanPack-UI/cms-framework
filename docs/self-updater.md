@@ -139,9 +139,39 @@ scheduled `auto_update` racing an operator's `update:perform` — is refused wit
 one. Interleaved runs produce a tree no rollback repairs, because the second
 run's backup snapshots the first run's half-applied state.
 
+Since 2.19.2 the same lock covers everything that changes the host's
+`composer.json`, `composer.lock` and `vendor/`: updates, rollbacks and
+[plugin package installs](plugin-authoring.md). Whichever starts second is
+refused before it changes anything, and can be tried again once the first
+finishes:
+
+| Refused | Error |
+|---------|-------|
+| `performUpdate()`, before step 1 | `UpdateException::updateAlreadyRunning()` when the update record names a running update, otherwise `UpdateException::hostComposerBusy()` |
+| `rollback()` and `update:rollback` | The same two |
+| A plugin install, update or activation that needs a package | The plugin fails closed, with the reason |
+
+An update's automatic rollback runs under the lock the update already holds.
+Code that has more to do to the application tree after `rollback()` can keep the
+lock with `withRollbackLock()`:
+
+```php
+$manager->withRollbackLock( function () use ( $manager, $backupPath ): void {
+    $manager->rollback( $backupPath );
+    $manager->removeOrphanedExtractionAdditions();
+} );
+```
+
+The lock covers one host. It is a file named after `cms.updates.state_path` with
+`.lock` added, by default `storage/framework/cms-update-state.json.lock`. If it
+can't be opened, an update or rollback logs a warning and runs without it, and a
+plugin package install is refused.
+
 The lock is deliberately **not** a cache lock: step 8 runs `cache:clear` and
 would drop it mid-run. As a second line of defence, a persisted `in_progress`
-record whose recorded PID is still alive also blocks a new run. A stale marker
+record whose recorded PID is still alive also blocks a new update or plugin
+package install. It doesn't block a rollback once the lock is free, because
+rolling back is how you recover from a killed update. A stale marker
 from a `kill -9`'d run does not wedge the updater — liveness is checked, not
 just presence.
 
@@ -528,7 +558,7 @@ Only connections that actually carry the setting are checked; SQS expresses the 
 - **`$tries` is 1 and not configurable.** A retry would restart the update at step 1 over a tree the previous attempt had already partly overwritten — extracting a second release over a half-extracted first one, which is the interleaving the `flock` sentinel exists to prevent, reintroduced by the queue rather than by a concurrent caller.
 - **The `flock` sentinel is still the real guarantee.** The job's `ShouldBeUnique` lock lives in the cache, and step 8 of the update runs `cache:clear` — so it is dropped near the end of every successful run. The [concurrency guard](#concurrent-updates-271) inside `performUpdate()` is unaffected by any cache flush.
 - **A killed job does not leave the site down.** `PerformUpdateJob::failed()` reconciles the persisted record: a run killed by the worker timeout is stamped `interrupted` and maintenance mode is lifted according to `cms.updates.lift_maintenance_on_interrupt` — including the step-aware default, which keeps the site down when the job died in a half-applied step (5-7) — and a job that failed before the update started is stamped `failed` rather than left claiming `queued` forever. A run that already recorded its own outcome is left alone, so the real error is never replaced by the worker's generic one.
-- **Reconciliation only ever touches its own run.** A failing job can be handed a record it does not own — losing the `flock` race throws `updateAlreadyRunning` before `performUpdate()`'s bookkeeping starts, and a `retry_after` redelivery arrives having done no work at all. Both would otherwise mark a healthy in-flight run `interrupted` and run `artisan up` on a site that is mid-extraction. `failed()` checks the recorded PID for liveness first and leaves other processes' runs alone.
+- **Reconciliation only ever touches its own run.** A failing job can be handed a record it does not own — losing the `flock` race throws before `performUpdate()`'s bookkeeping starts, and a `retry_after` redelivery arrives having done no work at all. Both would otherwise mark a healthy in-flight run `interrupted` and run `artisan up` on a site that is mid-extraction. `failed()` checks the recorded PID for liveness first and leaves other processes' runs alone.
 - **`update:status --clear` really resets.** The record lives in `storage/` and the dispatch lock lives in the cache, so they can desynchronise. Clearing the record releases the lock too — otherwise clearing a stuck `queued` record left dispatch refusing with "an update is already queued" while `update:status` reported that none had ever been recorded, recoverable only by `cache:clear` or by waiting out the TTL.
 
 ### Wiring the admin UI

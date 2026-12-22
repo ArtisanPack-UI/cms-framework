@@ -73,9 +73,16 @@ beforeEach( function (): void {
     config()->set( 'app.version', '1.0.0' );
     config()->set( 'cms.updates.composer_binary', '/opt/fake/bin/composer' );
     config()->set( 'cms.updates.composer_home', null );
+
+    // Its own lock file, so parallel test processes do not refuse each other.
+    $this->statePath = sys_get_temp_dir() . '/cmsfw-env-state-' . bin2hex( random_bytes( 6 ) ) . '.json';
+    config()->set( 'cms.updates.state_path', $this->statePath );
 } );
 
 afterEach( function (): void {
+    @unlink( $this->statePath );
+    @unlink( $this->statePath . '.lock' );
+
     foreach ( $this->originalEnv as $name => [ $process, $env ] ) {
         putenv( false === $process ? $name : "{$name}={$process}" );
 

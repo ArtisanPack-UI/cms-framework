@@ -327,6 +327,55 @@ class UpdateStateStore
     }
 
     /**
+     * PID of another live process the record says is running an update.
+     *
+     * Returns null for a stale marker: a run that died without clearing its
+     * status leaves `in_progress` behind forever.
+     *
+     * @since 2.19.2
+     *
+     * @return int|null Live PID, or null when no other process is running an update.
+     */
+    public function runningPid(): ?int
+    {
+        $state = $this->read();
+
+        if ( null === $state ) {
+            return null;
+        }
+
+        $status = UpdateRunStatus::tryFrom( is_string( $state['status'] ?? null ) ? $state['status'] : '' );
+
+        if ( UpdateRunStatus::InProgress !== $status ) {
+            return null;
+        }
+
+        $pid = $state['pid'] ?? null;
+
+        if ( ! is_int( $pid ) || $pid <= 0 || $pid === getmypid() ) {
+            return null;
+        }
+
+        // `posix_kill( $pid, 0 )` is the liveness probe; without the extension
+        // we cannot tell a live run from a stale marker, and refusing would be
+        // the safer of the two errors.
+        if ( ! function_exists( 'posix_kill' ) ) {
+            return $pid;
+        }
+
+        if ( posix_kill( $pid, 0 ) ) {
+            return $pid;
+        }
+
+        // `posix_kill` returns false both for a dead process (ESRCH) and for a
+        // live process this user may not signal (EPERM = 1) — the exact case
+        // of a root `auto_update` cron run versus a `www-data` queue worker.
+        // Only ESRCH means the run is gone; EPERM proves it still exists, so
+        // reconciliation must treat it as alive and leave the healthy run be.
+        return 1 === posix_get_last_error() ? $pid : null;
+    }
+
+    /**
      * Delete the state file.
      *
      * @since 2.7.1

@@ -112,14 +112,16 @@ class RollbackUpdateCommand extends Command
             $this->line( 'This may take several minutes. Do not interrupt the process.' );
             $this->newLine();
 
-            $manager->rollback( $backupPath );
+            $manager->withRollbackLock( function () use ( $manager, $backupPath ): void {
+                $manager->rollback( $backupPath );
 
-            // Restoring the snapshot puts back every file it captured, but a
-            // snapshot cannot restore a file that did not exist when it was
-            // taken. Remove the files the interrupted update *added*, read from
-            // the persisted ledger, so a manual rollback leaves the same clean
-            // tree the automatic path does (#272).
-            $manager->removeOrphanedExtractionAdditions();
+                // Restoring the snapshot puts back every file it captured, but
+                // a snapshot cannot restore a file that did not exist when it
+                // was taken. Remove the files the interrupted update *added*,
+                // read from the persisted ledger, so a manual rollback leaves
+                // the same clean tree the automatic path does (#272).
+                $manager->removeOrphanedExtractionAdditions();
+            } );
 
             $this->newLine();
             $this->info( '✓ Rollback completed successfully!' );
