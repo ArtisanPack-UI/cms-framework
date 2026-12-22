@@ -894,6 +894,10 @@ activation fails closed until the operator has installed the declared packages
 themselves — the behavior before 2.16.0. `PLUGINS_COMPOSER_BINARY`
 overrides the resolved `composer` command for sandboxed PHP-FPM pools.
 
+When the process has neither `HOME` nor `COMPOSER_HOME`, such as a queue worker
+under supervisor, Composer runs with the
+[fallback home directory](self-updater.md#composer-home-directory-2192).
+
 ## Shipping updates
 
 Declare an update source in `plugin.json`. Publishing a new version is then

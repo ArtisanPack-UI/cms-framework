@@ -8,6 +8,7 @@ use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\RebuildsCompiledCa
 use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\ResetsWebOpcache;
 use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\ResolvesCliPhpBinary;
 use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\RestartsQueueWorkers;
+use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\RunsComposer;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Enums\UpdateRunStatus;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Enums\UpdateStep;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Enums\UpdateType;
@@ -45,6 +46,7 @@ class ApplicationUpdateManager
     use ResetsWebOpcache;
     use ResolvesCliPhpBinary;
     use RestartsQueueWorkers;
+    use RunsComposer;
 
     /**
      * Default composer install command shipped with the framework. Used as the
@@ -257,6 +259,7 @@ class ApplicationUpdateManager
             }
 
             $this->assertHostSatisfiesRequirements( $updateInfo );
+            $this->assertComposerCanRun();
 
             return $this->runUpdateSteps( $targetVersion, $updateInfo );
         } finally {
@@ -816,6 +819,51 @@ class ApplicationUpdateManager
             && version_compare( $currentFramework, $minFramework, '<' ) ) {
             throw UpdateException::incompatibleFrameworkVersion( $minFramework, $currentFramework );
         }
+    }
+
+    /**
+     * Refuse to start an update when Composer cannot run in this process's
+     * environment.
+     *
+     * Step 6 is the first step to need Composer, by which point the release
+     * has been extracted over `base_path()` and the rollback needs Composer
+     * too. Checking here fails before anything on disk changes (#476).
+     *
+     * Runs `composer config home` rather than `composer --version`: the
+     * version is printed before Composer looks for its home directory, so that
+     * probe passes in an environment where `composer install` cannot start.
+     *
+     * Skipped when the operator has overridden the full install command, which
+     * cannot be rewritten into another Composer command.
+     *
+     * @since 2.19.2
+     *
+     * @throws UpdateException When Composer cannot run.
+     */
+    protected function assertComposerCanRun(): void
+    {
+        $command = $this->resolveComposerCommandFor( 'config home --no-interaction --no-plugins' );
+
+        if ( null === $command ) {
+            return;
+        }
+
+        $result = Process::timeout( 30 )
+            ->path( base_path() )
+            ->env( $this->composerEnvironment() )
+            ->run( $command );
+
+        if ( $result->successful() ) {
+            return;
+        }
+
+        $stderr = trim( $result->errorOutput() );
+
+        throw UpdateException::composerPreflightFailed(
+            $command,
+            (int) $result->exitCode(),
+            $this->redactProcessOutput( '' !== $stderr ? $stderr : trim( $result->output() ) ),
+        );
     }
 
     /**
@@ -1912,6 +1960,7 @@ class ApplicationUpdateManager
 
         $result = Process::timeout( $timeout )
             ->path( base_path() )
+            ->env( $this->composerEnvironment() )
             ->run( $command );
 
         if ( $result->successful() ) {
@@ -1933,7 +1982,7 @@ class ApplicationUpdateManager
             return;
         }
 
-        throw UpdateException::composerInstallFailed( $result->errorOutput(), $composerFilesDiverged );
+        throw UpdateException::composerInstallFailed( $this->redactProcessOutput( $result->errorOutput() ), $composerFilesDiverged );
     }
 
     /**
@@ -2001,6 +2050,7 @@ class ApplicationUpdateManager
 
         $result = Process::timeout( $timeout )
             ->path( base_path() )
+            ->env( $this->composerEnvironment() )
             ->run( $command );
 
         if ( $result->successful() ) {
@@ -2016,7 +2066,7 @@ class ApplicationUpdateManager
             'Stale composer.lock recovery failed: the targeted `composer update` could not resolve the flagged packages either; the update will roll back.',
             [
                 'packages' => $packages,
-                'output'   => $result->errorOutput(),
+                'output'   => $this->redactProcessOutput( $result->errorOutput() ),
             ],
         );
 
@@ -2097,6 +2147,24 @@ class ApplicationUpdateManager
         $args = 'update ' . implode( ' ', array_map( 'escapeshellarg', $packages ) )
             . ' --with-all-dependencies --no-dev --no-interaction --optimize-autoloader';
 
+        return $this->resolveComposerCommandFor( $args );
+    }
+
+    /**
+     * Build a Composer command other than the install, using the same binary
+     * discovery as `resolveComposerCommand()`.
+     *
+     * Returns `null` when the operator has overridden the full install
+     * command, which cannot be safely rewritten into another one.
+     *
+     * @since 2.19.2
+     *
+     * @param  string  $args  Composer sub-command and flags.
+     *
+     * @return string|null The command, or null when it cannot be derived.
+     */
+    protected function resolveComposerCommandFor( string $args ): ?string
+    {
         $envBinary = $this->envComposerBinary();
         if ( null !== $envBinary ) {
             return $this->buildComposerCommand( $envBinary, $args );
@@ -2458,6 +2526,7 @@ class ApplicationUpdateManager
 
         $result = Process::timeout( 10 )
             ->path( base_path() )
+            ->env( $this->composerEnvironment() )
             ->run( $command );
 
         if ( ! $result->successful() ) {
@@ -2485,7 +2554,7 @@ class ApplicationUpdateManager
                 $binary,
                 $php,
                 (int) $result->exitCode(),
-                $detail,
+                $this->redactProcessOutput( $detail ),
             );
         }
     }

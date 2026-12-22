@@ -229,6 +229,26 @@ The download path still uses `Http::sink()` — it's shielded by a `withResponse
 
 4. **Bare `composer install ...`** — the pre-2.5.3 behavior, kept as a final fallback.
 
+## Composer home directory (2.19.2)
+
+Composer won't run an install unless `HOME` or `COMPOSER_HOME` is set. Supervisor sets neither for the processes it starts, so a queue worker run as a Laravel Forge daemon has no home directory. When both are missing or empty (on Windows, `APPDATA` and `COMPOSER_HOME`), the framework sets `COMPOSER_HOME` for each Composer process it starts: the update's install, the stale-lock recovery, the rollback, and [plugin package installs](plugin-authoring.md#composer-package-dependencies).
+
+The fallback is `storage/composer`. Composer creates it on first use and keeps its cache there, so add it to your site's `.gitignore`. If your site installs private packages, that directory won't have your Composer credentials. Set `CMS_UPDATES_COMPOSER_HOME` to the absolute path of the Composer home that holds your `auth.json`:
+
+```dotenv
+CMS_UPDATES_COMPOSER_HOME=/home/forge/.config/composer
+```
+
+A process that already has `HOME` or `COMPOSER_HOME` keeps using it, and this setting is ignored.
+
+### Composer preflight
+
+Before step 1, `performUpdate()` runs `composer config home` with the environment the install will use. If it fails, the update stops with `UpdateException::composerPreflightFailed()`, which includes the command, exit code and output. Nothing has been changed on disk at that point, so there is nothing to roll back. A queued update is recorded as `failed` with the same message.
+
+Credentials in URLs, common secret keys and excerpts of invalid JSON files such as `auth.json` are masked in the Composer output the updater reports.
+
+The preflight doesn't use `composer --version`, because Composer prints its version without looking for a home directory. It is skipped when `cms.updates.composer_install_command` is overridden, since the framework can't turn a custom command into another Composer command.
+
 ## PHP interpreter used to invoke composer
 
 Under PHP-FPM, `PHP_BINARY` points at the FPM daemon binary, which prints usage and exits 64 when handed the composer PHAR. Prior to 2.5.4 that produced the misleading `"Composer install failed. Output: ."` symptom on Herd hosts — composer was discovered fine, but the interpreter used to invoke it was the wrong SAPI.
@@ -538,6 +558,7 @@ When the host's installed version changes *out-of-band* (a manual `composer inst
 | `cms.updates.current_version_config_key` | Config key the updater reads the installed version from. Default `'app.version'`. As of *2.8.0* this is actually honoured by `UpdateInfo::resolveCurrentVersion()` — a host that stores its version elsewhere points this at that key. |
 | `cms.updates.check_frequency` | **Advisory** cadence string (default `'daily'`, env `UPDATE_CHECK_FREQUENCY`). The framework registers the `update:check-scheduled` command but does **not** schedule it — the host must wire it into its own scheduler, e.g. `Schedule::command('update:check-scheduled')->daily()` in `routes/console.php`. |
 | `cms.updates.composer_binary` | Absolute path to composer; priority-1 override, populated from `env('COMPOSER_BINARY')`. |
+| `cms.updates.composer_home` | Absolute path used as `COMPOSER_HOME` when neither `HOME` nor `COMPOSER_HOME` is set. Null uses `storage/composer`. Env: `CMS_UPDATES_COMPOSER_HOME`. |
 | `cms.updates.composer_install_command` | Full command; overrides discovery when non-default. |
 | `cms.updates.composer_timeout` | Seconds to wait for composer install (default 600). |
 | `cms.updates.allow_unverified_updates` | Opt-in to warn-and-continue when the source omits a SHA-256 checksum. Default `false`. Env: `CMS_UPDATES_ALLOW_UNVERIFIED`. |
@@ -561,6 +582,7 @@ Environment variables:
 | `UPDATE_APPLICATION_SLUG` | Slug identifying the application to the update source and keying its update-check cache. Default `application`. |
 | `UPDATE_CHECK_FREQUENCY` | Advisory cadence for `update:check-scheduled`; the host still has to schedule the command. Default `daily`. |
 | `COMPOSER_BINARY` | Absolute path to composer, exposed to `cms.updates.composer_binary` via `env()`. |
+| `CMS_UPDATES_COMPOSER_HOME` | Absolute path to the Composer home directory used when neither `HOME` nor `COMPOSER_HOME` is set. Default `storage/composer`. |
 | `CMS_PHP_BINARY` | Absolute path to a CLI PHP binary; overrides `PHP_BINARY` when the updater invokes composer. |
 | `CMS_UPDATES_ALLOW_UNVERIFIED` | Boolean; opts into warn-and-continue when the source omits a SHA-256 checksum. |
 | `CMS_UPDATES_LIFT_MAINTENANCE_ON_INTERRUPT` | `'step_aware'` (default), `true`, or `false`. Step-aware keeps the site down only for interruptions in the half-applied steps 5-7; `false` leaves it down after any interruption; `true` always lifts. |

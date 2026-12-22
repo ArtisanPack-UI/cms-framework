@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace ArtisanPackUI\CMSFramework\Modules\Plugins\Support;
 
+use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\RunsComposer;
 use ArtisanPackUI\CMSFramework\Modules\Plugins\Contracts\ComposerPackageInstallerInterface;
 use ArtisanPackUI\CMSFramework\Modules\Plugins\Exceptions\ComposerDependencyNotSatisfiedException;
 use Composer\InstalledVersions;
@@ -27,6 +28,8 @@ use Throwable;
  */
 class ProcessComposerPackageInstaller implements ComposerPackageInstallerInterface
 {
+    use RunsComposer;
+
     /**
      * The composer command used when neither config nor env overrides it.
      *
@@ -127,6 +130,7 @@ class ProcessComposerPackageInstaller implements ComposerPackageInstallerInterfa
         try {
             $result = Process::timeout( $timeout )
                 ->path( base_path() )
+                ->env( $this->composerEnvironment() )
                 ->run( $command );
         } catch ( ComposerDependencyNotSatisfiedException $e ) {
             throw $e;
@@ -243,30 +247,6 @@ class ProcessComposerPackageInstaller implements ComposerPackageInstallerInterfa
             // Best-effort: the on-disk install still succeeded, and the next
             // request boots with a fresh autoloader that sees the package.
         }
-    }
-
-    /**
-     * Redact secrets from Composer's process output before it is surfaced in an
-     * activation error (shown to admins, written to logs).
-     *
-     * A failed `composer require` against a private repository can echo the
-     * tokenised URL it tried (`https://user:token@host/…`) or an
-     * auth/token query parameter. Strip inline URL credentials and common
-     * secret-bearing query keys so the failure detail stays useful without
-     * leaking them.
-     *
-     * @since 2.10.0
-     *
-     * @param  string  $output  Raw process output.
-     *
-     * @return string The output with credentials masked.
-     */
-    protected function redactProcessOutput( string $output ): string
-    {
-        $output = (string) preg_replace( '#(://)[^/@\s:]+:[^/@\s]+@#', '$1***@', $output );
-        $output = (string) preg_replace( '#(?i)(token|password|passwd|secret|api[_-]?key|authorization)([=:]\s*)\S+#', '$1$2***', $output );
-
-        return $output;
     }
 
     /**

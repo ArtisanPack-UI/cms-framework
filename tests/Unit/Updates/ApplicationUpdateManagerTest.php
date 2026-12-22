@@ -431,6 +431,7 @@ class ApplicationUpdateManagerTest extends TestCase
     public function test_perform_update_disables_maintenance_mode_on_fatal_error(): void
     {
         config( ['cms.updates.backup_enabled' => false] );
+        Process::fake();
 
         $manager = new class extends ApplicationUpdateManager {
             public array $modeCalls = [];
@@ -3503,6 +3504,7 @@ class ApplicationUpdateManagerTest extends TestCase
     public function test_pinned_downgrade_off_latest_reaches_the_update_steps(): void
     {
         config()->set( 'app.version', '2.0.0' );
+        Process::fake();
 
         $manager = new class extends ApplicationUpdateManager {
             public ?string $ranTarget = null;
