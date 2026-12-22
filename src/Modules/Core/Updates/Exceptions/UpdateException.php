@@ -432,6 +432,21 @@ class UpdateException extends CMSFrameworkException
     }
 
     /**
+     * Something else on this host holds the lock that updates, rollbacks and
+     * plugin package installs share.
+     *
+     * @since 2.19.2
+     */
+    public static function hostComposerBusy(): self
+    {
+        return new self(
+            'An application update, a rollback or a plugin package install is already running on this host. Each one changes '
+            . '`composer.json`, `composer.lock` and `vendor/`, so only one can run at a time. Nothing was changed; '
+            . 'try again once it finishes.',
+        );
+    }
+
+    /**
      * An update is already sitting on the queue waiting for a worker.
      *
      * @since 2.8.0

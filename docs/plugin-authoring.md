@@ -839,6 +839,12 @@ existing lock, and every install is logged. This is controlled by
 `cms.plugins.autoInstallComposerDependencies`, which is **on by default** since
 2.16.0 (it was off before).
 
+**One at a time.** *(2.19.2)* A package install shares a lock with application
+updates, rollbacks and other plugins' package installs, because they all change
+the same Composer files. If one of them is running, the install fails closed and
+says so; try again once it finishes. See
+[Concurrent updates](self-updater.md#concurrent-updates-271).
+
 **OPcache.** With `opcache.validate_timestamps=0`, PHP-FPM never re-reads the
 autoloader and package manifest that `composer require` rewrites, so the
 framework resets OPcache after an install *(2.18.0)*. From a web request it calls

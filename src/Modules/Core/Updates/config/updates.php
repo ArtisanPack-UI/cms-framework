@@ -178,6 +178,10 @@ return [
     | while step 7's migrations are mid-flight. `storage/` is in
     | `exclude_from_update` below, so the marker survives extraction.
     |
+    | The lock that updates, rollbacks and plugin package installs share is a
+    | file beside this one, with `.lock` added to the name. Every user that runs
+    | one of those needs to be able to open it.
+    |
     | Read it with `php artisan update:status`, or programmatically via
     | `ApplicationUpdateManager::updateState()`.
     |

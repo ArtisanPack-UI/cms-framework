@@ -37,6 +37,16 @@ class ApplicationUpdateManagerTest extends TestCase
     private string|false $originalComposerBinaryEnv = false;
 
     /**
+     * Update state file for the test.
+     *
+     * Its own file per test, so parallel test processes do not hold each
+     * other's update lock (#489).
+     *
+     * @since 2.19.2
+     */
+    private string $statePath = '';
+
+    /**
      * Neutralize `COMPOSER_BINARY` for the duration of each test.
      *
      * Composer exports `COMPOSER_BINARY` into the environment of any script it
@@ -54,6 +64,9 @@ class ApplicationUpdateManagerTest extends TestCase
 
         $this->originalComposerBinaryEnv = getenv( 'COMPOSER_BINARY' );
         putenv( 'COMPOSER_BINARY' );
+
+        $this->statePath = sys_get_temp_dir() . '/cmsfw-aum-state-' . bin2hex( random_bytes( 6 ) ) . '.json';
+        config( ['cms.updates.state_path' => $this->statePath] );
     }
 
     /**
@@ -68,6 +81,9 @@ class ApplicationUpdateManagerTest extends TestCase
                 ? 'COMPOSER_BINARY'
                 : 'COMPOSER_BINARY=' . $this->originalComposerBinaryEnv,
         );
+
+        @unlink( $this->statePath );
+        @unlink( $this->statePath . '.lock' );
 
         parent::tearDown();
     }
