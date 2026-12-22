@@ -30,6 +30,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
+use RuntimeException;
 use Throwable;
 use ZipArchive;
 
@@ -1503,6 +1504,9 @@ class ApplicationUpdateManager
     /**
      * Create a backup of the current installation.
      *
+     * Throws unless a complete archive is on disk, so an update never goes on
+     * without the snapshot its rollback needs (#477).
+     *
      * @since 1.0.0
      *
      * @throws UpdateException
@@ -1530,9 +1534,31 @@ class ApplicationUpdateManager
 
         // Add all files except excluded paths
         $excludePaths = config( 'cms.updates.exclude_from_update', [] );
-        $this->addDirectoryToZip( $zip, base_path(), '', $excludePaths );
 
-        $zip->close();
+        try {
+            $this->addDirectoryToZip( $zip, base_path(), '', $excludePaths );
+        } catch ( Throwable $e ) {
+            // Drop the queued files first. PHP writes an open archive when it
+            // is destroyed, and `update:rollback` would pick that partial
+            // backup as the newest one.
+            $zip->unchangeAll();
+            $this->captureWarning( static fn (): bool => $zip->close(), $reason );
+
+            throw UpdateException::backupFailed( $backupPath, $this->sanitizeForLog( $e->getMessage() ) );
+        }
+
+        // The files are only read and written here, so this is where a full
+        // disk shows up.
+        if ( ! $this->captureWarning( static fn (): bool => $zip->close(), $reason ) ) {
+            File::delete( $backupPath );
+
+            throw UpdateException::backupFailed( $backupPath, $this->sanitizeForLog( $reason ?? 'the archive could not be saved' ) );
+        }
+
+        // Closing an archive with no files succeeds without writing one.
+        if ( ! is_file( $backupPath ) ) {
+            throw UpdateException::backupFailed( $backupPath, 'there were no files to back up' );
+        }
 
         $this->backupPath = $backupPath;
 
@@ -1549,6 +1575,8 @@ class ApplicationUpdateManager
      * @param  string  $sourcePath  Source directory path
      * @param  string  $localPath  Local path in ZIP
      * @param  array<string>  $excludePaths  Paths to exclude
+     *
+     * @throws RuntimeException When a file cannot be read.
      */
     protected function addDirectoryToZip( ZipArchive $zip, string $sourcePath, string $localPath, array $excludePaths ): void
     {
@@ -1599,7 +1627,12 @@ class ApplicationUpdateManager
             // No leading separator when `$localPath` is empty: rollback reads
             // `/app/Foo.php` as an absolute path (#477).
             $zipPath = '' === $localPath ? $relativePath : $localPath . DIRECTORY_SEPARATOR . $relativePath;
-            $zip->addFile( $filePath, $zipPath );
+
+            // Checked here because closing the archive reports an unreadable
+            // file without naming it.
+            if ( ! is_readable( $filePath ) || ! $zip->addFile( $filePath, $zipPath ) ) {
+                throw new RuntimeException( "could not read {$relativePath}" );
+            }
         }
     }
 

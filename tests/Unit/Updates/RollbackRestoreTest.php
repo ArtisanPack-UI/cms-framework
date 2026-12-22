@@ -296,6 +296,86 @@ class RollbackRestoreTest extends TestCase
     }
 
     /**
+     * A file the backup cannot read stops it, is named, and leaves no partial
+     * archive for `update:rollback` to pick up.
+     *
+     * @since 2.19.2
+     */
+    public function test_backup_names_a_file_it_cannot_read(): void
+    {
+        if ( ! function_exists( 'posix_geteuid' ) || 0 === posix_geteuid() ) {
+            $this->markTestSkipped( 'Needs a non-root user for permissions to apply.' );
+        }
+
+        $this->writeFile( 'app/Model.php', 'readable' );
+        $this->writeFile( 'app/Secret.php', 'x' );
+        $this->writeFile( 'app/Zebra.php', 'readable' );
+        chmod( base_path( 'app/Secret.php' ), 0000 );
+
+        $manager = $this->manager();
+
+        try {
+            $manager->makeBackup();
+            $this->fail( 'An incomplete backup must throw.' );
+        } catch ( UpdateException $e ) {
+            $this->assertStringContainsString( 'could not read app/Secret.php', $e->getMessage() );
+        }
+
+        unset( $manager, $e );
+        gc_collect_cycles();
+        $this->assertSame( [], $this->savedBackups() );
+    }
+
+    /**
+     * An archive that cannot be saved stops the update with ZipArchive's
+     * reason.
+     *
+     * @since 2.19.2
+     */
+    public function test_backup_throws_when_the_archive_cannot_be_saved(): void
+    {
+        $this->writeFile( 'app/Model.php', 'x' );
+
+        $manager = new class extends ApplicationUpdateManager {
+            public function makeBackup(): void
+            {
+                $this->createBackup();
+            }
+
+            protected function addDirectoryToZip( ZipArchive $zip, string $sourcePath, string $localPath, array $excludePaths ): void
+            {
+                parent::addDirectoryToZip( $zip, $sourcePath, $localPath, $excludePaths );
+
+                // The archive reads its files on close, so this makes it fail.
+                unlink( base_path( 'app/Model.php' ) );
+            }
+        };
+
+        try {
+            $manager->makeBackup();
+            $this->fail( 'A backup that was not saved must throw.' );
+        } catch ( UpdateException $e ) {
+            $this->assertStringContainsString( 'No such file or directory', $e->getMessage() );
+        }
+
+        $this->assertSame( [], $this->savedBackups() );
+    }
+
+    /**
+     * `ZipArchive::close()` succeeds without writing a file when the archive
+     * is empty, which used to pass for a backup.
+     *
+     * @since 2.19.2
+     */
+    public function test_backup_throws_when_there_is_nothing_to_back_up(): void
+    {
+        $this->expectException( UpdateException::class );
+        $this->expectExceptionMessage( 'there were no files to back up' );
+
+        $this->manager()->makeBackup();
+    }
+
+    /**
      * An entry damaged inside the archive is reported, not counted as restored.
      *
      * @since 2.19.2
@@ -377,6 +457,18 @@ class RollbackRestoreTest extends TestCase
     private function readFile( string $path ): string
     {
         return (string) file_get_contents( base_path( $path ) );
+    }
+
+    /**
+     * Backups in the configured directory.
+     *
+     * @since 2.19.2
+     *
+     * @return array<int, string> Paths found.
+     */
+    private function savedBackups(): array
+    {
+        return glob( storage_path( 'backups/application/*' ) ) ?: [];
     }
 
     /**

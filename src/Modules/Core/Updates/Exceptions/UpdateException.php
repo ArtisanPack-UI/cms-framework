@@ -59,10 +59,14 @@ class UpdateException extends CMSFrameworkException
      * Backup creation failed.
      *
      * @since 1.0.0
+     * @since 2.19.2 Added the `$reason` parameter.
+     *
+     * @param  string  $path  Path the backup was being written to.
+     * @param  string|null  $reason  Why it failed, when known.
      */
-    public static function backupFailed( string $path ): self
+    public static function backupFailed( string $path, ?string $reason = null ): self
     {
-        return new self( "Failed to create backup at: {$path}" );
+        return new self( "Failed to create backup at: {$path}" . ( null === $reason ? '' : " ( {$reason} )" ) );
     }
 
     /**
