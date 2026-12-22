@@ -45,4 +45,4 @@ addFilter('ap.settings.registeredSettings', function (array $settings) {
 
 - [Registering Settings](registering-settings.md)
 - [Retrieving and Updating](retrieving-and-updating.md)
-- Global hooks overview: ../Hooks-and-Events.md
+- [All hooks](../reference/hooks.md)

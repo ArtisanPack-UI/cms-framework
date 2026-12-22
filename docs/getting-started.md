@@ -10,9 +10,13 @@ This guide creates an editor role, gives it to a user and publishes a first post
 
 ## 1. Create a role
 
-Register a role and the permissions it needs. A seeder is a good place for this:
+Register a role and the permissions it needs. A seeder is a good place for this. Save it as `database/seeders/EditorRoleSeeder.php`:
 
 ```php
+<?php
+
+namespace Database\Seeders;
+
 use Illuminate\Database\Seeder;
 
 class EditorRoleSeeder extends Seeder
@@ -84,6 +88,14 @@ Route::get( '/blog/{slug}', function ( string $slug ) {
 } );
 ```
 
+Then create the view, `resources/views/blog/show.blade.php`:
+
+```blade
+<h1>{{ $post->title }}</h1>
+
+<p>{{ $post->content }}</p>
+```
+
 `$post->permalink` returns `/blog/{slug}` by default. To use other URLs, see [Content permalinks](reference/hooks.md#content-permalinks).
 
 ## 5. Use the API
@@ -95,10 +107,10 @@ composer require artisanpack-ui/media-library
 php artisan migrate
 ```
 
-While signed in to the app as the editor, open:
+While signed in to the app as the editor, open this address, with the post's ID (`$post->id`) in place of `{id}`:
 
 ```text
-https://your-app.test/api/v1/posts/1
+https://your-app.test/api/v1/posts/{id}
 ```
 
 > **Note:** Whether a session or a token works depends on your app's setup. See [Authentication](reference/rest-api.md#authentication).

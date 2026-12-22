@@ -30,6 +30,8 @@ apRegisterSetting( string $key, mixed $defaultValue, callable $callback, Setting
 **Since:** 1.0.0
 
 ```php
+use ArtisanPackUI\CMSFramework\Modules\Settings\Enums\SettingType;
+
 apRegisterSetting(
     key: 'site.posts_per_page',
     defaultValue: 10,
@@ -669,8 +671,20 @@ getPageTree( array $filters = [] ): Collection
 
 **Since:** 1.0.0
 
+> **Warning:** The filters apply only to top-level pages. Child pages are always included, even drafts, so filter them yourself before you show the tree to visitors.
+
 ```php
-$pages = getPageTree( [ 'status' => 'published' ] );
+use ArtisanPackUI\CMSFramework\Modules\Pages\Models\Page;
+use Illuminate\Support\Collection;
+
+$withoutDrafts = function ( Collection $pages ) use ( &$withoutDrafts ): Collection {
+    return $pages
+        ->filter( fn ( Page $page ): bool => 'published' === $page->status->value )
+        ->each( fn ( Page $page ) => $page->setRelation( 'children', $withoutDrafts( $page->children ) ) )
+        ->values();
+};
+
+$pages = $withoutDrafts( getPageTree( [ 'status' => 'published' ] ) );
 ```
 
 ## Dynamic content
@@ -722,7 +736,7 @@ echo apRenderContent( 'Call {{business.phone}}' );
 
 ### `apDynamicContentSignature()`
 
-Gets a signature of the dynamic content a string uses. It changes when that content changes, so you can use it in a cache key.
+Gets a signature of the dynamic content a string uses. For content stored in the database, it changes when a record is updated, so you can use it in a cache key along with the text itself.
 
 ```php
 apDynamicContentSignature( string $content ): string
@@ -736,9 +750,11 @@ apDynamicContentSignature( string $content ): string
 
 **Since:** 2.4.0
 
+> **Warning:** For a type registered in code, the signature never changes, even when its `records` callback returns different values. Add your own version to the cache key, or don't cache that content.
+
 ```php
 $html = Cache::remember(
-    'intro:' . apDynamicContentSignature( $intro ),
+    'intro:' . md5( $intro ) . ':' . apDynamicContentSignature( $intro ),
     3600,
     fn (): string => apRenderContent( $intro ),
 );

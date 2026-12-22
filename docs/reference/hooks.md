@@ -335,7 +335,7 @@ addFilter( 'ap.cmsFramework.abilities.posts.publish', function ( string $capabil
 
 | Filter | Default capability | Extra argument |
 |---|---|---|
-| `ap.cmsFramework.abilities.comments.moderate` | `comments.moderate` | `?Comment $comment` |
+| `ap.cmsFramework.abilities.comments.moderate` | `comments.moderate` | `?Comment $comment = null`. Not always passed, so keep the default |
 | `ap.cmsFramework.abilities.comments.viewAny` | `comments.view` | None |
 | `ap.cmsFramework.abilities.comments.view` | `comments.view` | `Comment $comment` |
 | `ap.cmsFramework.abilities.comments.create` | `comments.create` | None |
@@ -534,11 +534,13 @@ The framework adds callbacks to these filters when `artisanpack-ui/visual-editor
 | `ap.dynamic_content.register-types` | `ap.cmsFramework.dynamicContent.registerTypes` |
 | `ap.roleRegistered` | `ap.rbac.roleRegistered` |
 | `ap.permissionRegistered` | `ap.rbac.permissionRegistered` |
-| `plugin.{event}` | `ap.cmsFramework.plugin.{event}` |
+| `plugin.{event}`, except `hookRegistered` | `ap.cmsFramework.plugin.{event}` |
 | `theme.{event}`, except `updating` and `updated` | `ap.cmsFramework.theme.{event}` |
 | `comment.editLink` | `ap.cmsFramework.comment.editLink` |
 | `comments.store.defaultStatus` | `ap.cmsFramework.comments.store.defaultStatus` |
 | `comments.rate-limit.guest` | `ap.cmsFramework.comments.rateLimit.guest` |
 | `comments.rate-limit.authenticated` | `ap.cmsFramework.comments.rateLimit.authenticated` |
 | `comments.form.action` | `ap.cmsFramework.comments.form.action`, which visual-editor fires |
-| `{resource}.{ability}`, such as `posts.viewAny` | `ap.cmsFramework.abilities.{resource}.{ability}` |
+| `{resource}.{ability}`, such as `posts.viewAny`, for the resources below | `ap.cmsFramework.abilities.{resource}.{ability}` |
+
+The old ability names work for these resources only: `posts`, `pages`, `comments`, `postTags`, `postCategories`, `pageTags`, `pageCategories`, `contentTypes`, `taxonomies`, `customFields`, `dynamicContent`, `permissions`, `settings` and `role`. Other filters, such as the `user` and `siteEditor` ones, never had an old name.

@@ -36,6 +36,7 @@ apRegisterSetting(
 ## Using the Manager
 
 ```php
+use ArtisanPackUI\CMSFramework\Modules\Settings\Enums\SettingType;
 use ArtisanPackUI\CMSFramework\Modules\Settings\Managers\SettingsManager;
 
 public function boot(SettingsManager $settings): void

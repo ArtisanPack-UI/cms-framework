@@ -571,14 +571,25 @@ class RolesAndPermissionsSeeder extends Seeder
         ];
     }
     
+    // For local development only. Asks for the password, so none is stored in the code.
     private function createDefaultAdmin()
     {
+        if (! app()->environment('local')) {
+            return;
+        }
+
+        $password = $this->command->secret('Password for admin@example.com');
+
+        if (blank($password)) {
+            return;
+        }
+
         $userModel = config('artisanpack.cms-framework.user_model');
         
         $admin = $userModel::create([
             'name' => 'System Administrator',
             'email' => 'admin@example.com',
-            'password' => bcrypt('password')
+            'password' => bcrypt($password)
         ]);
         
         $superAdminRole = Role::where('slug', 'super-admin')->first();

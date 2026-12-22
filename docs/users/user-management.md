@@ -60,7 +60,7 @@ $userModel = config('artisanpack.cms-framework.user_model');
 $user = $userModel::create([
     'name' => 'Jane Smith',
     'email' => 'jane@example.com',
-    'password' => bcrypt('secure-password-123')
+    'password' => bcrypt($password)
 ]);
 ```
 
@@ -265,10 +265,15 @@ $adminUser = User::factory()->withRole('admin')->create();
 ### Bulk Operations
 
 #### Create Multiple Users
+
+Each user gets a random password, so they need to reset it before they can sign in.
+
 ```php
+use Illuminate\Support\Str;
+
 $users = [
-    ['name' => 'User 1', 'email' => 'user1@example.com', 'password' => bcrypt('password')],
-    ['name' => 'User 2', 'email' => 'user2@example.com', 'password' => bcrypt('password')],
+    ['name' => 'User 1', 'email' => 'user1@example.com', 'password' => bcrypt(Str::password())],
+    ['name' => 'User 2', 'email' => 'user2@example.com', 'password' => bcrypt(Str::password())],
 ];
 
 $userModel = config('artisanpack.cms-framework.user_model');

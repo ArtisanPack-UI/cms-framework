@@ -19,7 +19,7 @@ Then compare your published config files with the package's. New options aren't 
 
 ## Within 2.x
 
-Find the version you're upgrading from, and read each section after it.
+The newest version is first. Read every section for a version newer than the one you have.
 
 ### To 2.18
 
@@ -58,7 +58,23 @@ Find the version you're upgrading from, and read each section after it.
 
 ## From 1.x to 2.0
 
-In 2.0, roles and permissions moved to the shared [`artisanpack-ui/rbac`](https://github.com/ArtisanPack-UI/rbac) package. Most apps only need the steps in [Every upgrade](#every-upgrade). Composer installs `rbac` for you.
+In 2.0, roles and permissions moved to the shared [`artisanpack-ui/rbac`](https://github.com/ArtisanPack-UI/rbac) package. Composer installs `rbac` for you.
+
+### Change the version constraint
+
+`composer update` can't move past 1.x while your `composer.json` asks for `^1`. Change the constraint first:
+
+```bash
+composer require "artisanpack-ui/cms-framework:^2.0" --with-all-dependencies
+```
+
+If your `composer.json` also lists `artisanpack-ui/rbac`, change both. An older version of this guide told you to add `^0.1`, but the framework now needs `^1.0`:
+
+```bash
+composer require "artisanpack-ui/cms-framework:^2.0" "artisanpack-ui/rbac:^1.0" --with-all-dependencies
+```
+
+Then follow the remaining steps in [Every upgrade](#every-upgrade).
 
 ### What stays the same
 
