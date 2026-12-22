@@ -1,3 +1,8 @@
+---
+title: Self-Updater
+menu_order: 76
+---
+
 # Self-Updater
 
 The framework ships a self-updater that downloads a release archive, extracts it, runs `composer install`, executes migrations, and rolls back on failure. The bulk of it is transparent, but a few knobs matter on hosts where composer isn't on the PHP-FPM pool's `PATH`.
@@ -227,7 +232,7 @@ userinfo of the request URL redacted, so a `?token=` credential does not reach
 logs or scheduler output through a connection failure.
 
 Plugins and themes opt in per slug through `updateTokens` — see
-[[plugin-authoring]] and [[themes/Updating]].
+[plugin-authoring](plugin-authoring.md) and [Updating](themes/updating.md).
 
 ## Metadata request path
 
@@ -371,7 +376,7 @@ Before invoking composer, the framework compares the on-disk `composer.lock`'s `
 
 What it keeps is the *diagnosis*. When composer itself fails over a genuinely unsatisfiable lock, its own message is actively misleading:
 
-```
+```text
 - Required package "artisanpack-ui/cms-framework" is in the lock file as "2.5.4" but that
   does not satisfy your constraint "^2.7.0". This usually happens when composer files are
   incorrectly merged or the composer.json file is manually edited.
@@ -395,7 +400,7 @@ This does mean the recovered packages land on a freshly resolved version rather 
 
 **Recovering an install by hand.** Recovery is automatic on 2.8.0+, but an install *arriving* at 2.8.0 from an affected line first has to run the update that carries it — and that first update is the one the stale lock can block, before 2.8.0's recovery code is in place to catch it. If the in-app updater aborts on a message like the one above, run this once on the host and then retry the update:
 
-```
+```bash
 composer update artisanpack-ui/cms-framework --with-all-dependencies
 ```
 

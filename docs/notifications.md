@@ -1,8 +1,9 @@
 ---
 title: Notifications
+menu_order: 64
 ---
 
-# Notifications Module
+# Notifications
 
 The Notifications module provides a comprehensive in-app notification system with:
 - Declarative registration of notification types with defaults and metadata
@@ -15,14 +16,14 @@ The Notifications module provides a comprehensive in-app notification system wit
 
 ## Notifications Guides
 
-- [Getting Started](Notifications-Getting-Started) — Quick intro and sending your first notification
-- [Registering Notifications](Notifications-Registering-Notifications) — Define notification types with defaults, metadata, and email settings
-- [Sending Notifications](Notifications-Sending-Notifications) — Send to users, roles, or current user with overrides
-- [Managing Notifications](Notifications-Managing-Notifications) — Mark as read, dismiss, and retrieve notifications
-- [Notification Preferences](Notifications-Notification-Preferences) — User preferences for notification types and email delivery
-- [Hooks and Events](Notifications-Hooks-And-Events) — Filter and action hooks for extending notifications
-- [Database and Migrations](Notifications-Database-And-Migrations) — Storage schema and pivot table structure
-- [API Reference](Notifications-Api-Reference) — Complete reference of all helper functions
+- [Getting Started](notifications/getting-started.md) — Quick intro and sending your first notification
+- [Registering Notifications](notifications/registering-notifications.md) — Define notification types with defaults, metadata, and email settings
+- [Sending Notifications](notifications/sending-notifications.md) — Send to users, roles, or current user with overrides
+- [Managing Notifications](notifications/managing-notifications.md) — Mark as read, dismiss, and retrieve notifications
+- [Notification Preferences](notifications/notification-preferences.md) — User preferences for notification types and email delivery
+- [Hooks and Events](notifications/hooks-and-events.md) — Filter and action hooks for extending notifications
+- [Database and Migrations](notifications/database-and-migrations.md) — Storage schema and pivot table structure
+- [API Reference](notifications/api-reference.md) — Complete reference of all helper functions
 
 ## Overview
 
@@ -96,7 +97,7 @@ if ($user->shouldReceiveNotification('post.published')) {
 
 ### API Endpoints
 
-```
+```text
 GET    /api/notifications              - Get user notifications (with limit/unread_only filters)
 GET    /api/notifications/{id}         - Get single notification
 POST   /api/notifications/{id}/read    - Mark as read

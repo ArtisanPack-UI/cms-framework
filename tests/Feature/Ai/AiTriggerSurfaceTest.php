@@ -22,7 +22,7 @@ use RuntimeException;
  *
  * The construction-failure cases are the point of this file. Both
  * wrappers build their agent through the container, and
- * `docs/AI-Features.md` invites hosts to bind a subclass over an agent,
+ * `docs/ai-features.md` invites hosts to bind a subclass over an agent,
  * so a binding whose constructor cannot resolve is a reachable path. If
  * the agent were built at the call site instead of inside the wrapper's
  * try block, that throw would escape the handler: the HTTP surface would

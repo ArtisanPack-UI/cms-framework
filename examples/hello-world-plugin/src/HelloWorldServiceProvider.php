@@ -81,7 +81,7 @@ final class HelloWorldServiceProvider extends PluginServiceProvider
      */
     protected function registerEditPanels(): void
     {
-        addFilter( 'ap.admin.contentEdit.panels', function ( array $panels ): array {
+        addFilter( 'ap.cmsFramework.admin.contentEdit.panels', function ( array $panels ): array {
             $panels[] = [
                 'slug'         => 'hello-world.notes',
                 'title'        => __( 'Hello World Notes' ),

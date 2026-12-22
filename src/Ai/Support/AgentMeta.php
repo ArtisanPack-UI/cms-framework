@@ -25,7 +25,7 @@ use ReflectionClass;
  * 1. **It cannot throw.** The trigger surfaces need the feature key to
  *    build their error envelopes, so resolving it must not be able to
  *    fail on the very path that reports failures. Container resolution
- *    can fail — `docs/AI-Features.md` tells hosts to bind a subclass over
+ *    can fail — `docs/ai-features.md` tells hosts to bind a subclass over
  *    an agent, and a subclass is free to declare constructor
  *    dependencies that do not resolve.
  * 2. **It matches the declared class.** A host-bound override may carry a
