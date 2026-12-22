@@ -79,6 +79,20 @@ Each parallel process gets its own plugins and themes directories, `bootstrap/ca
 - Don't write fixtures anywhere else in Testbench's shared skeleton (`vendor/orchestra/testbench-core/laravel`).
 - When a test asserts that nothing was left in `storage/`, wrap it in `withIsolatedStoragePath()`. Testbench's `storage/` is shared by every process.
 
+### Test Coverage
+
+Coverage needs Xdebug or PCOV. With either one installed, run:
+
+```bash
+./vendor/bin/pest --coverage --min=80
+```
+
+`phpunit.xml` sets which files are counted.
+
+### Documentation
+
+The pages in `docs/` follow the [ArtisanPack UI documentation standard](https://github.com/ArtisanPack-UI/.github/blob/main/DOCS_STANDARD.md). The Docs Lint workflow checks them on every pull request. Internal notes go in `.planning/`, not `docs/`.
+
 ## Issue Templates
 
 When creating an issue, you'll be prompted to choose a template. We have several templates to help you provide the right

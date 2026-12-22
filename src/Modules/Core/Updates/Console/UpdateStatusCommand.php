@@ -9,6 +9,7 @@ use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Enums\UpdateStep;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Managers\ApplicationUpdateManager;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Support\ResolvesConfiguredPaths;
 use Illuminate\Console\Command;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 
 /**
  * Update Status Command
@@ -174,6 +175,8 @@ class UpdateStatusCommand extends Command
         if ( UpdateRunStatus::Failed === $status ) {
             $this->renderRollbackOutcome( $state );
         }
+
+        $this->renderRollbackFailures( $state );
 
         // The run happened outside PHP-FPM or could not reset OPcache, so the
         // web server may still be running the pre-update bytecode (#425).
@@ -359,6 +362,37 @@ class UpdateStatusCommand extends Command
         }
 
         $this->warn( __( 'No rollback was attempted — either backups are disabled, or the run failed before the snapshot was taken. The tree may still carry a partial update.' ) );
+    }
+
+    /**
+     * List the files the last rollback could not restore, whether the updater
+     * or `update:rollback` ran it (#477).
+     *
+     * @since 2.19.2
+     *
+     * @param  array<string, mixed>  $state  Persisted state.
+     */
+    protected function renderRollbackFailures( array $state ): void
+    {
+        $failures = $state['rollback_failures'] ?? null;
+        $failures = is_array( $failures ) ? array_filter( $failures, 'is_array' ) : [];
+
+        if ( empty( $failures ) ) {
+            return;
+        }
+
+        $this->newLine();
+        $this->error( __( 'Files the rollback could not restore. Restore these by hand:' ) );
+
+        foreach ( $failures as $failure ) {
+            // Escaped so a file name cannot be read as console markup.
+            $this->line( OutputFormatter::escape( sprintf(
+                '  - %s: %s ( %s )',
+                $this->stringField( $failure, 'entry' ),
+                $this->stringField( $failure, 'reason' ),
+                $this->stringField( $failure, 'target' ),
+            ) ) );
+        }
     }
 
     /**

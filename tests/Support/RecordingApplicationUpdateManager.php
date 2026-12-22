@@ -220,6 +220,17 @@ class RecordingApplicationUpdateManager extends ApplicationUpdateManager
     /**
      * {@inheritDoc}
      *
+     * Not recorded in `$calls`, which lists the update's own steps.
+     *
+     * @since 2.19.2
+     */
+    protected function assertComposerCanRun(): void
+    {
+    }
+
+    /**
+     * {@inheritDoc}
+     *
      * @since 2.7.1
      */
     protected function enableMaintenanceMode(): void

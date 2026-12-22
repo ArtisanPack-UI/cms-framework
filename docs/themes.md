@@ -1,8 +1,9 @@
 ---
 title: Themes
+menu_order: 68
 ---
 
-# Themes Module
+# Themes
 
 The Themes module provides a flexible, WordPress‑inspired theme system with:
 - Automatic theme discovery from a configured directory
@@ -14,16 +15,11 @@ The Themes module provides a flexible, WordPress‑inspired theme system with:
 
 ## Theme Guides
 
-- [Getting Started](Themes-Getting-Started) — Create your first theme
-- [Theme Structure](Themes-Theme-Structure) — Directory layout and required files
-- [Template Hierarchy](Themes-Template-Hierarchy) — How templates are resolved
-- [Theme Manifest](Themes-Theme-Manifest) — The theme.json file format
-- [API Reference](Themes-Api-Reference) — REST endpoints and helper functions
-- [[themes/Installing From Zip]] — Upload a theme as a ZIP archive *(2.0.0)*
-- [[themes/Updating]] — Declare an `update` source and update an installed theme in place *(2.8.0)*
-- [[themes/Lifecycle Hooks]] — Listen to `theme.activating`, `theme.activated`, `theme.installing`, `theme.installed` *(2.0.0)*
-- [[themes/Theme Base Class]] — Optional `themes/{slug}/Theme.php` for per-request enqueues, image sizes, and REST/block registration *(2.5.0)*
-- [[themes/Editor Stylesheet]] — Ship a `themes/{slug}/editor.css` for canvas-only overrides *(2.5.0)*
+- [Installing From Zip](themes/installing-from-zip.md) — Upload a theme as a ZIP archive *(2.0.0)*
+- [Updating](themes/updating.md) — Declare an `update` source and update an installed theme in place *(2.8.0)*
+- [Lifecycle Hooks](themes/lifecycle-hooks.md) — Listen to `ap.cmsFramework.theme.activating`, `ap.cmsFramework.theme.activated`, `ap.cmsFramework.theme.installing`, `ap.cmsFramework.theme.installed` , and the update hooks *(2.0.0)*
+- [Theme Base Class](themes/theme-base-class.md) — Optional `themes/{slug}/Theme.php` for per-request enqueues, image sizes, and REST/block registration *(2.5.0)*
+- [Editor Stylesheet](themes/editor-stylesheet.md) — Ship a `themes/{slug}/editor.css` for canvas-only overrides *(2.5.0)*
 
 ## Overview
 

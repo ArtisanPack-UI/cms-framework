@@ -4,10 +4,12 @@ declare( strict_types=1 );
 
 namespace ArtisanPackUI\CMSFramework\Modules\Plugins\Support;
 
+use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\RunsComposer;
+use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Support\HostComposerLock;
+use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Support\UpdateStateStore;
 use ArtisanPackUI\CMSFramework\Modules\Plugins\Contracts\ComposerPackageInstallerInterface;
 use ArtisanPackUI\CMSFramework\Modules\Plugins\Exceptions\ComposerDependencyNotSatisfiedException;
 use Composer\InstalledVersions;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 use Throwable;
@@ -27,6 +29,8 @@ use Throwable;
  */
 class ProcessComposerPackageInstaller implements ComposerPackageInstallerInterface
 {
+    use RunsComposer;
+
     /**
      * The composer command used when neither config nor env overrides it.
      *
@@ -85,11 +89,9 @@ class ProcessComposerPackageInstaller implements ComposerPackageInstallerInterfa
 
         $binary  = $this->resolveComposerBinary();
         $timeout = ( int ) config( 'cms.plugins.composerTimeout', 600 );
-        // A zero or negative value disables the process timeout entirely, but the
-        // serialization lock's TTL is derived from it (`$timeout + 30`). Left
-        // unclamped, an unbounded `composer require` would run behind a lock that
-        // expires after 30s, letting a second activation start a concurrent
-        // require in the same directory — the exact corruption the lock prevents.
+        // A zero or negative value disables the process timeout entirely, and a
+        // `composer require` that hangs would then hold the host Composer lock
+        // forever, blocking updates, rollbacks and other plugin installs.
         if ( $timeout <= 0 ) {
             $timeout = 600;
         }
@@ -112,28 +114,26 @@ class ProcessComposerPackageInstaller implements ComposerPackageInstallerInterfa
         ] );
 
         // `composer require` rewrites the host `composer.json`/`composer.lock`
-        // in place; two overlapping activations in that directory can drop a
-        // requirement or leave the lock inconsistent. Serialize the run behind
-        // an atomic lock and fail closed when another install holds it.
-        $lock = Cache::lock( 'cms.plugins.composer-require', $timeout + 30 );
+        // in place. Overlapping another install can drop a requirement, and
+        // overlapping an application update or rollback can remove this
+        // package or change what the release installs (#489), so all of them
+        // share one lock.
+        $state = new UpdateStateStore;
+        $lock  = new HostComposerLock( $state );
 
-        if ( ! $lock->get() ) {
-            throw ComposerDependencyNotSatisfiedException::installationFailed(
-                $slug,
-                'Another Composer installation is already running; try again once it completes.',
-            );
-        }
+        $handle = $this->acquireHostComposerLock( $slug, $lock, $state );
 
         try {
             $result = Process::timeout( $timeout )
                 ->path( base_path() )
+                ->env( $this->composerEnvironment() )
                 ->run( $command );
         } catch ( ComposerDependencyNotSatisfiedException $e ) {
             throw $e;
         } catch ( Throwable $e ) {
             throw ComposerDependencyNotSatisfiedException::installationFailed( $slug, $e->getMessage() );
         } finally {
-            $lock->release();
+            $lock->release( $handle );
         }
 
         if ( ! $result->successful() ) {
@@ -171,6 +171,66 @@ class ProcessComposerPackageInstaller implements ComposerPackageInstallerInterfa
             'classmap' => $this->readAutoloadMap( $base . 'autoload_classmap.php' ),
             'files'    => array_values( $this->readAutoloadMap( $base . 'autoload_files.php' ) ),
         ];
+    }
+
+    /**
+     * Take the lock shared with application updates and rollbacks, or refuse
+     * the install.
+     *
+     * Unlike the updater, this also refuses when the lock file cannot be
+     * opened: a plugin install can wait until the permissions are fixed.
+     *
+     * @since 2.19.2
+     *
+     * @param  string  $slug  Plugin being installed.
+     * @param  HostComposerLock  $lock  The shared lock.
+     * @param  UpdateStateStore  $state  Record of the most recent update.
+     *
+     * @throws ComposerDependencyNotSatisfiedException When the lock is not available.
+     *
+     * @return resource The held lock handle.
+     */
+    protected function acquireHostComposerLock( string $slug, HostComposerLock $lock, UpdateStateStore $state )
+    {
+        $handle = $lock->open();
+
+        if ( null === $handle ) {
+            // The reason can reach an HTTP response, so the server path only
+            // goes to the log.
+            Log::error( 'cms-framework: could not open the update lock file, so a plugin package install was refused.', [
+                'plugin' => $slug,
+                'path'   => $lock->path(),
+            ] );
+
+            throw ComposerDependencyNotSatisfiedException::installationFailed(
+                $slug,
+                'The update lock file could not be opened. The log has its path; check that this user can write to its directory, then try again.',
+            );
+        }
+
+        if ( ! $lock->lock( $handle ) ) {
+            $lock->release( $handle );
+
+            throw ComposerDependencyNotSatisfiedException::installationFailed(
+                $slug,
+                'An application update, a rollback or another plugin package install is already running; try again once it finishes.',
+            );
+        }
+
+        // An update that could not open the lock file runs without the lock,
+        // but still records its PID.
+        $pid = $state->runningPid();
+
+        if ( null !== $pid ) {
+            $lock->release( $handle );
+
+            throw ComposerDependencyNotSatisfiedException::installationFailed(
+                $slug,
+                "An application update is already running ( PID {$pid} ); try again once it finishes, or run `php artisan update:status` to see where it got to.",
+            );
+        }
+
+        return $handle;
     }
 
     /**
@@ -243,30 +303,6 @@ class ProcessComposerPackageInstaller implements ComposerPackageInstallerInterfa
             // Best-effort: the on-disk install still succeeded, and the next
             // request boots with a fresh autoloader that sees the package.
         }
-    }
-
-    /**
-     * Redact secrets from Composer's process output before it is surfaced in an
-     * activation error (shown to admins, written to logs).
-     *
-     * A failed `composer require` against a private repository can echo the
-     * tokenised URL it tried (`https://user:token@host/…`) or an
-     * auth/token query parameter. Strip inline URL credentials and common
-     * secret-bearing query keys so the failure detail stays useful without
-     * leaking them.
-     *
-     * @since 2.10.0
-     *
-     * @param  string  $output  Raw process output.
-     *
-     * @return string The output with credentials masked.
-     */
-    protected function redactProcessOutput( string $output ): string
-    {
-        $output = (string) preg_replace( '#(://)[^/@\s:]+:[^/@\s]+@#', '$1***@', $output );
-        $output = (string) preg_replace( '#(?i)(token|password|passwd|secret|api[_-]?key|authorization)([=:]\s*)\S+#', '$1$2***', $output );
-
-        return $output;
     }
 
     /**

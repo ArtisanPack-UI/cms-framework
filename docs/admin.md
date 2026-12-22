@@ -1,16 +1,17 @@
 ---
 title: Admin
+menu_order: 52
 ---
 
-# Admin Module
+# Admin
 
 The Admin module provides infrastructure for building an authenticated admin area including menus, pages, widgets, and authorization.
 
 ## Admin Guides
 
-- [Menu and Pages](Admin-Menu-And-Pages) — Create sections, pages, and subpages, and understand how routes are registered
-- [Widgets](Admin-Widgets) — Register and create admin dashboard widgets
-- [Authorization](Admin-Authorization) — Gate capabilities and admin middleware
+- [Menu and Pages](admin/menu-and-pages.md) — Create sections, pages, and subpages, and understand how routes are registered
+- [Widgets](admin/widgets.md) — Register and create admin dashboard widgets
+- [Authorization](admin/authorization.md) — Gate capabilities and admin middleware
 
 ## Overview
 

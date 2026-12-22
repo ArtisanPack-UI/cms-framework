@@ -176,7 +176,7 @@ class CMSFrameworkServiceProvider extends ServiceProvider
      *
      * Metadata is read off the declared class ({@see AgentMeta}), not off
      * a container-resolved instance. A host that binds a subclass over an
-     * agent — the pattern `docs/AI-Features.md` documents — would
+     * agent — the pattern `docs/ai-features.md` documents — would
      * otherwise have the map keyed by the override's `$featureKey` while
      * `'agent'` still named the original class and {@see AI_FEATURE_KEYS}
      * still listed the original key, leaving three sources disagreeing.

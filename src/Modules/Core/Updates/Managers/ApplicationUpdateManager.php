@@ -8,17 +8,20 @@ use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\RebuildsCompiledCa
 use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\ResetsWebOpcache;
 use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\ResolvesCliPhpBinary;
 use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\RestartsQueueWorkers;
+use ArtisanPackUI\CMSFramework\Modules\Core\Managers\Concerns\RunsComposer;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Enums\UpdateRunStatus;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Enums\UpdateStep;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Enums\UpdateType;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Exceptions\UpdateException;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Jobs\PerformUpdateJob;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Support\ArchiveChecksum;
+use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Support\HostComposerLock;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Support\UpdateStateStore;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Support\WebOpcacheResetter;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\UpdateChecker;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\UpdateCheckerFactory;
 use ArtisanPackUI\CMSFramework\Modules\Core\Updates\ValueObjects\UpdateInfo;
+use Closure;
 use Composer\InstalledVersions;
 use Illuminate\Bus\UniqueLock;
 use Illuminate\Contracts\Bus\Dispatcher;
@@ -29,6 +32,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
+use RuntimeException;
 use Throwable;
 use ZipArchive;
 
@@ -45,6 +49,7 @@ class ApplicationUpdateManager
     use ResetsWebOpcache;
     use ResolvesCliPhpBinary;
     use RestartsQueueWorkers;
+    use RunsComposer;
 
     /**
      * Default composer install command shipped with the framework. Used as the
@@ -164,6 +169,14 @@ class ApplicationUpdateManager
     protected bool $shutdownGuardArmed = false;
 
     /**
+     * Whether this instance holds the host Composer lock, so the automatic
+     * rollback inside an update does not try to take it again (#489).
+     *
+     * @since 2.19.2
+     */
+    protected bool $holdsHostComposerLock = false;
+
+    /**
      * Check for available updates.
      *
      * @since 1.0.0
@@ -230,6 +243,8 @@ class ApplicationUpdateManager
         // step-1 `down`, serving traffic mid-extraction.
         $lock = $this->acquireUpdateLock();
 
+        $this->holdsHostComposerLock = true;
+
         try {
             $updateInfo = $this->checkForUpdate();
 
@@ -257,9 +272,11 @@ class ApplicationUpdateManager
             }
 
             $this->assertHostSatisfiesRequirements( $updateInfo );
+            $this->assertComposerCanRun();
 
             return $this->runUpdateSteps( $targetVersion, $updateInfo );
         } finally {
+            $this->holdsHostComposerLock = false;
             $this->releaseUpdateLock( $lock );
         }
     }
@@ -639,7 +656,15 @@ class ApplicationUpdateManager
      * reinstates its `composer.json` and `composer.lock` and then runs
      * `composer install` against them.
      *
+     * An entry that cannot be written does not stop the restore. The rest are
+     * still written, then the failures are logged, recorded for
+     * `update:status`, and thrown together (#477).
+     *
+     * Holds the host Composer lock while it runs, and is refused while another
+     * update, rollback or plugin package install holds it (#489).
+     *
      * @since 1.0.0
+     * @since 2.19.2 Takes the host Composer lock.
      *
      * @param  string  $backupPath  Path to backup ZIP
      *
@@ -651,92 +676,42 @@ class ApplicationUpdateManager
         // execution-time ceiling as the update itself when invoked over HTTP.
         $this->raiseExecutionLimits();
 
-        if ( ! File::exists( $backupPath ) ) {
-            throw UpdateException::rollbackFailed( "Backup not found: {$backupPath}" );
+        $this->withRollbackLock( fn () => $this->restoreBackup( $backupPath ) );
+    }
+
+    /**
+     * Run a callback while holding the host Composer lock for a rollback.
+     *
+     * For a caller that has more to do to the application tree once
+     * `rollback()` returns, as `update:rollback` does. When this instance
+     * already holds the lock, the callback just runs.
+     *
+     * @since 2.19.2
+     *
+     * @template TReturn
+     *
+     * @param  Closure(): TReturn  $callback  Work to do under the lock.
+     *
+     * @throws UpdateException When another operation holds the lock.
+     *
+     * @return TReturn The callback's return value.
+     */
+    public function withRollbackLock( Closure $callback ): mixed
+    {
+        if ( $this->holdsHostComposerLock ) {
+            return $callback();
         }
 
-        $zip = new ZipArchive;
+        $lock = $this->acquireHostComposerLock();
 
-        if ( true !== $zip->open( $backupPath ) ) {
-            throw UpdateException::rollbackFailed( 'Could not open backup ZIP' );
+        $this->holdsHostComposerLock = true;
+
+        try {
+            return $callback();
+        } finally {
+            $this->holdsHostComposerLock = false;
+            $this->releaseUpdateLock( $lock );
         }
-
-        // Unlike extractUpdate(), rollback consulted no exclusion filter at
-        // all — so a backup ZIP carrying `.env` or `vendor/autoload.php`
-        // replaced the live copies, and `runComposerInstall()` below then
-        // executed scripts from the restored `composer.json`. Backups this
-        // framework writes never contain `.env` (they reuse the same exclusion
-        // list), but `update:rollback` will extract whatever ZIP it is
-        // pointed at.
-        $excludePaths = config( 'cms.updates.exclude_from_update', [] );
-        $restore      = [];
-
-        for ( $i = 0; $i < $zip->numFiles; $i++ ) {
-            $name      = (string) $zip->getNameIndex( $i );
-            $canonical = $this->canonicalizeArchivePath( $name );
-
-            if ( null === $canonical || '' === $canonical ) {
-                continue;
-            }
-
-            if ( $this->isPathExcluded( $canonical, $excludePaths ) ) {
-                Log::info( 'cms-framework: skipping an excluded entry while restoring a backup.', [
-                    'entry' => $name,
-                ] );
-
-                continue;
-            }
-
-            $restore[] = $name;
-        }
-
-        // `extractTo()` with an explicit entry list stays the right tool here:
-        // it was empirically confirmed safe against traversal — `..` and
-        // absolute paths stripped, symlink entries written as regular files,
-        // permission bits discarded. Only the exclusion filter was missing.
-        //
-        // Its return value is checked: `extractTo()` returns false on a
-        // mid-extraction failure (disk full, permission error), and swallowing
-        // that would let `update:status` report "the snapshot was restored
-        // successfully" over a half-restored tree — the exact false reassurance
-        // the `rolled_back` field exists to prevent.
-        // The restore is about to rewrite PHP files, so a reset recorded by an
-        // earlier run no longer holds. Clear it first, so a restore that fails
-        // before `resetOpcache()` below leaves `update:status` saying PHP-FPM
-        // needs a reload rather than showing that earlier run's reset (#429).
-        $this->opcacheResetMethod = null;
-        $this->phpReloadRequired  = true;
-        $this->state()->recordOpcacheReset( null );
-
-        if ( true !== $zip->extractTo( base_path(), $restore ) ) {
-            $zip->close();
-
-            throw UpdateException::rollbackFailed( 'backup extraction failed partway' );
-        }
-
-        $zip->close();
-
-        // Before invoking composer install, verify the resolved binary is
-        // reachable. If it's not (e.g. PHP-FPM's PATH doesn't include composer
-        // on a Herd host) surface a specific error rather than "Manual
-        // intervention required" — no filesystem state has actually been
-        // damaged at this point since vendor/ was untouched by the update.
-        $this->verifyComposerBinaryAvailable();
-
-        // Restore composer dependencies
-        $this->runComposerInstall();
-
-        // Clear caches
-        $this->clearCaches();
-
-        // The restore rewrote PHP files the web server may hold compiled
-        // bytecode for, the update's own included (#425).
-        $this->resetOpcache();
-
-        // A queue worker can hold classes it loaded from the failed release,
-        // above all the one that ran `PerformUpdateJob`, so stop them running
-        // it now the snapshot is back (#457).
-        $this->restartQueueWorkers( 'rolling back the update' );
     }
 
     /**
@@ -766,15 +741,423 @@ class ApplicationUpdateManager
      */
     public function removeOrphanedExtractionAdditions(): void
     {
-        if ( empty( $this->extractionAdditions ) ) {
-            $persisted = $this->updateState()['extraction_additions'] ?? null;
+        $this->loadExtractionAdditions();
 
-            if ( is_array( $persisted ) ) {
-                $this->extractionAdditions = array_values( array_filter( $persisted, 'is_string' ) );
+        $this->removeExtractionAdditions();
+    }
+
+    /**
+     * Load the persisted extraction ledger when this process has none.
+     *
+     * @since 2.19.2
+     */
+    protected function loadExtractionAdditions(): void
+    {
+        if ( ! empty( $this->extractionAdditions ) ) {
+            return;
+        }
+
+        $persisted = $this->updateState()['extraction_additions'] ?? null;
+
+        if ( is_array( $persisted ) ) {
+            $this->extractionAdditions = array_values( array_filter( $persisted, 'is_string' ) );
+        }
+    }
+
+    /**
+     * Restore a backup under an already-held host Composer lock.
+     *
+     * @since 2.19.2
+     *
+     * @param  string  $backupPath  Path to backup ZIP.
+     *
+     * @throws UpdateException
+     */
+    protected function restoreBackup( string $backupPath ): void
+    {
+        if ( ! File::exists( $backupPath ) ) {
+            throw UpdateException::rollbackFailed( "Backup not found: {$backupPath}" );
+        }
+
+        $zip = new ZipArchive;
+
+        if ( true !== $zip->open( $backupPath ) ) {
+            throw UpdateException::rollbackFailed( 'Could not open backup ZIP' );
+        }
+
+        // Read before the restore: queueing an update while it runs replaces
+        // the record, and the list of files to remove with it (#489).
+        $this->loadExtractionAdditions();
+
+        try {
+            // The restore is about to rewrite PHP files, so a reset recorded by
+            // an earlier run no longer holds. Clear it first, so a restore that
+            // fails before `resetOpcache()` below leaves `update:status` saying
+            // PHP-FPM needs a reload rather than showing that earlier run's
+            // reset (#429).
+            $this->opcacheResetMethod = null;
+            $this->phpReloadRequired  = true;
+            $this->state()->recordOpcacheReset( null );
+            $this->state()->recordRollbackFailures( [] );
+
+            $entries = $this->restorableBackupEntries( $zip );
+
+            if ( empty( $entries ) ) {
+                throw UpdateException::rollbackFailed(
+                    "the backup has no files to restore ( {$zip->numFiles} entries in {$backupPath}, all excluded or unsafe ); no files were restored",
+                );
+            }
+
+            $this->assertDiskSpaceForRestore( $zip, $entries );
+
+            $failures = $this->restoreBackupEntries( $zip, $entries );
+        } finally {
+            $zip->close();
+        }
+
+        if ( ! empty( $failures ) ) {
+            // The complete list goes to the log and the update record; the
+            // exception message only names the first few.
+            Log::critical( 'cms-framework: some files could not be restored from the backup. Restore them by hand.', [
+                'backup'      => $backupPath,
+                'failed'      => count( $failures ),
+                'total'       => count( $entries ),
+                'process_uid' => function_exists( 'posix_geteuid' ) ? posix_geteuid() : null,
+                'failures'    => $failures,
+            ] );
+
+            $this->state()->recordRollbackFailures( $failures );
+
+            throw UpdateException::rollbackEntriesFailed( $failures, count( $entries ), $backupPath );
+        }
+
+        // Before invoking composer install, verify the resolved binary is
+        // reachable. If it's not (e.g. PHP-FPM's PATH doesn't include composer
+        // on a Herd host) surface a specific error rather than "Manual
+        // intervention required" — no filesystem state has actually been
+        // damaged at this point since vendor/ was untouched by the update.
+        $this->verifyComposerBinaryAvailable();
+
+        // Restore composer dependencies
+        $this->runComposerInstall();
+
+        // Clear caches
+        $this->clearCaches();
+
+        // The restore rewrote PHP files the web server may hold compiled
+        // bytecode for, the update's own included (#425).
+        $this->resetOpcache();
+
+        // A queue worker can hold classes it loaded from the failed release,
+        // above all the one that ran `PerformUpdateJob`, so stop them running
+        // it now the snapshot is back (#457).
+        $this->restartQueueWorkers( 'rolling back the update' );
+    }
+
+    /**
+     * The backup entries a rollback should restore, keyed by archive index.
+     *
+     * The exclusion list applies here as it does on extraction. Backups this
+     * framework writes never contain `.env` or `vendor/`, but `update:rollback`
+     * extracts whatever ZIP it is pointed at, and `composer install` then runs
+     * scripts from the restored `composer.json`.
+     *
+     * Backups written by 2.7.1 through 2.19.1 name every entry with a leading
+     * `/`. canonicalizeArchivePath() rejects those as absolute, so the slash is
+     * dropped first; without that a rollback skipped the whole archive and
+     * failed (#477). `..` segments are still refused.
+     *
+     * @since 2.19.2
+     *
+     * @param  ZipArchive  $zip  Open backup archive.
+     *
+     * @return array<int, string> Canonical relative paths; a directory keeps its trailing slash.
+     */
+    protected function restorableBackupEntries( ZipArchive $zip ): array
+    {
+        $excludePaths = config( 'cms.updates.exclude_from_update', [] );
+        $entries      = [];
+
+        for ( $i = 0; $i < $zip->numFiles; $i++ ) {
+            $name       = (string) $zip->getNameIndex( $i );
+            $normalized = str_replace( '\\', '/', $name );
+            $canonical  = $this->canonicalizeArchivePath( ltrim( $normalized, '/' ) );
+
+            if ( null === $canonical || '' === $canonical ) {
+                Log::warning( 'cms-framework: skipping an entry with an unsafe path while restoring a backup.', [
+                    'entry' => $this->sanitizeForLog( $name ),
+                ] );
+
+                continue;
+            }
+
+            if ( $this->isPathExcluded( $canonical, $excludePaths ) ) {
+                Log::info( 'cms-framework: skipping an excluded entry while restoring a backup.', [
+                    'entry' => $this->sanitizeForLog( $name ),
+                ] );
+
+                continue;
+            }
+
+            $entries[ $i ] = str_ends_with( $normalized, '/' ) ? $canonical . '/' : $canonical;
+        }
+
+        return $entries;
+    }
+
+    /**
+     * Refuse a restore the disk has no room for, before any file is written.
+     *
+     * Counts how much the tree would grow rather than the backup's full size:
+     * most entries overwrite a file of about the same size, and a rollback that
+     * fits must not be refused on a nearly full disk.
+     *
+     * @since 2.19.2
+     *
+     * @param  ZipArchive  $zip  Open backup archive.
+     * @param  array<int, string>  $entries  Entries to restore, keyed by archive index.
+     *
+     * @throws UpdateException When there is not enough free space.
+     */
+    protected function assertDiskSpaceForRestore( ZipArchive $zip, array $entries ): void
+    {
+        $available = $this->availableDiskSpace( base_path() );
+
+        if ( null === $available ) {
+            return;
+        }
+
+        $required = 0;
+
+        foreach ( $entries as $index => $path ) {
+            $stat     = $zip->statIndex( $index );
+            $target   = base_path() . DIRECTORY_SEPARATOR . $path;
+            $required += false === $stat ? 0 : $stat['size'];
+            $required -= is_file( $target ) ? (int) filesize( $target ) : 0;
+        }
+
+        if ( $required > $available ) {
+            throw UpdateException::rollbackFailed( sprintf(
+                'not enough disk space to restore the backup ( about %s MB needed, %s MB free ); no files were restored',
+                number_format( $required / 1048576, 1 ),
+                number_format( $available / 1048576, 1 ),
+            ) );
+        }
+    }
+
+    /**
+     * Free disk space at a path, or null when it cannot be read.
+     *
+     * @since 2.19.2
+     *
+     * @param  string  $path  Path on the disk to check.
+     *
+     * @return float|null Free bytes, or null when unknown.
+     */
+    protected function availableDiskSpace( string $path ): ?float
+    {
+        if ( ! function_exists( 'disk_free_space' ) ) {
+            return null;
+        }
+
+        $available = @disk_free_space( $path );
+
+        return false === $available ? null : $available;
+    }
+
+    /**
+     * Restore backup entries one at a time, carrying on past any that fail.
+     *
+     * `ZipArchive::extractTo()` returns only a bool for the whole list, so it
+     * cannot say which entry failed or why (#477).
+     *
+     * @since 2.19.2
+     *
+     * @param  ZipArchive  $zip  Open backup archive.
+     * @param  array<int, string>  $entries  Entries to restore, keyed by archive index.
+     *
+     * @return array<int, array{entry: string, reason: string, target: string}> The entries that failed.
+     */
+    protected function restoreBackupEntries( ZipArchive $zip, array $entries ): array
+    {
+        $failures = [];
+
+        foreach ( $entries as $index => $path ) {
+            $target = base_path() . DIRECTORY_SEPARATOR . rtrim( $path, '/' );
+
+            // Read before the write, which can replace or remove the target.
+            $before = $this->describePathForDiagnostics( $target );
+
+            try {
+                $this->restoreBackupEntry( $zip, $index, $path, $target );
+            } catch ( Throwable $e ) {
+                // The entry is reported in its own field, so drop the prefix
+                // that repeats it.
+                $prefix = UpdateException::extractionEntryFailed( $path, '' )->getMessage();
+
+                $failures[] = [
+                    'entry'  => $this->sanitizeForLog( $path ),
+                    'reason' => $this->sanitizeForLog( str_replace( $prefix, '', $e->getMessage() ) ),
+                    'target' => $this->sanitizeForLog( $before ),
+                ];
             }
         }
 
-        $this->removeExtractionAdditions();
+        return $failures;
+    }
+
+    /**
+     * Restore one backup entry.
+     *
+     * @since 2.19.2
+     *
+     * @param  ZipArchive  $zip  Open backup archive.
+     * @param  int  $index  Entry index in the archive.
+     * @param  string  $path  Canonical relative path; a trailing slash marks a directory.
+     * @param  string  $target  Absolute path to restore to.
+     *
+     * @throws UpdateException When the entry cannot be restored.
+     */
+    protected function restoreBackupEntry( ZipArchive $zip, int $index, string $path, string $target ): void
+    {
+        $basePath    = base_path();
+        $isDirectory = str_ends_with( $path, '/' );
+        $directory   = $isDirectory ? $target : dirname( $target );
+        $existing    = $this->nearestExistingPath( $directory );
+
+        // Checked before anything is created: a symlinked parent can point
+        // outside the application, and extraction bypasses `extractTo()`.
+        if ( ! $this->isPathWithinExtractRoot( $existing, $basePath ) ) {
+            throw UpdateException::extractionEntryFailed( $path, "{$existing} resolves outside the application directory" );
+        }
+
+        if ( ! is_dir( $existing ) ) {
+            throw UpdateException::extractionEntryFailed( $path, "{$existing} is a file where a directory should be" );
+        }
+
+        $reason = null;
+
+        if (
+            ! is_dir( $directory )
+            && ! $this->captureWarning( static fn (): bool => mkdir( $directory, 0755, true ), $reason )
+            && ! is_dir( $directory )
+        ) {
+            throw UpdateException::extractionEntryFailed( $path, $reason ?? "could not create {$directory}" );
+        }
+
+        if ( $isDirectory ) {
+            return;
+        }
+
+        if ( ! is_link( $target ) && is_dir( $target ) ) {
+            throw UpdateException::extractionEntryFailed( $path, 'a directory is in the way of the file' );
+        }
+
+        // Opening a named pipe for writing blocks until something reads it.
+        if ( ! is_link( $target ) && file_exists( $target ) && ! is_file( $target ) ) {
+            throw UpdateException::extractionEntryFailed( $path, 'what is at the path is not a regular file' );
+        }
+
+        // The snapshot recorded a regular file here, so a symlink that replaced
+        // it since is removed rather than written through.
+        if ( is_link( $target ) && ! $this->captureWarning( static fn (): bool => unlink( $target ), $reason ) ) {
+            throw UpdateException::extractionEntryFailed( $path, $reason ?? 'could not remove the symlink in its place' );
+        }
+
+        $stat        = $zip->statIndex( $index );
+        $entryStream = false === $stat ? false : $zip->getStreamIndex( $index );
+
+        if ( false === $entryStream ) {
+            throw UpdateException::extractionEntryFailed( $path, "could not read the entry from the backup ( {$zip->getStatusString()} )" );
+        }
+
+        $permissions = is_file( $target ) ? fileperms( $target ) : false;
+        $out         = $this->captureWarning( static fn () => fopen( $target, 'wb' ), $reason );
+
+        // A read-only file in a writable directory can still be replaced.
+        if ( false === $out ) {
+            $out = is_file( $target ) && @unlink( $target ) ? @fopen( $target, 'wb' ) : false;
+
+            if ( false === $out ) {
+                fclose( $entryStream );
+
+                throw UpdateException::extractionEntryFailed( $path, $reason ?? 'could not open the file for writing' );
+            }
+        }
+
+        $this->streamEntryToDisk( $entryStream, $out, $path, $target );
+
+        // A damaged entry can end its stream early without an error.
+        if ( hash_file( 'crc32b', $target ) !== sprintf( '%08x', $stat['crc'] ) ) {
+            throw UpdateException::extractionEntryFailed( $path, 'the restored file does not match the checksum in the backup' );
+        }
+
+        if ( false !== $permissions ) {
+            @chmod( $target, $permissions & 0777 );
+        }
+    }
+
+    /**
+     * Run a filesystem call and capture the warning it raises.
+     *
+     * `@` with `error_get_last()` does not work inside Laravel: its error
+     * handler treats a suppressed warning as handled, so PHP never records it.
+     *
+     * @since 2.19.2
+     *
+     * @param  callable  $operation  The call to run.
+     * @param  string|null  $message  Set to the warning's message, or null when there was none.
+     *
+     * @return mixed What the call returned.
+     */
+    protected function captureWarning( callable $operation, ?string &$message ): mixed
+    {
+        $message = null;
+
+        set_error_handler( static function ( int $level, string $error ) use ( &$message ): bool {
+            $message = $error;
+
+            return true;
+        } );
+
+        try {
+            return $operation();
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * Describe what is at a path: type, mode and owner. When nothing is there,
+     * describes the nearest parent, whose permissions decide whether the path
+     * can be created.
+     *
+     * @since 2.19.2
+     *
+     * @param  string  $path  Absolute path.
+     *
+     * @return string Description, e.g. `file, mode 0644, owner 1000:1000`.
+     */
+    protected function describePathForDiagnostics( string $path ): string
+    {
+        $stat = @lstat( $path );
+
+        if ( false === $stat ) {
+            $parent = $this->nearestExistingPath( dirname( $path ) );
+
+            return $parent === $path || ! file_exists( $parent )
+                ? 'missing'
+                : "missing; {$parent} is a " . $this->describePathForDiagnostics( $parent );
+        }
+
+        $type = match ( true ) {
+            is_link( $path ) => 'symlink to ' . ( @readlink( $path ) ?: 'an unreadable target' ),
+            is_dir( $path )  => 'directory',
+            is_file( $path ) => 'file',
+            default          => 'special file',
+        };
+
+        return sprintf( '%s, mode %04o, owner %d:%d', $type, $stat['mode'] & 07777, $stat['uid'], $stat['gid'] );
     }
 
     /**
@@ -816,6 +1199,52 @@ class ApplicationUpdateManager
             && version_compare( $currentFramework, $minFramework, '<' ) ) {
             throw UpdateException::incompatibleFrameworkVersion( $minFramework, $currentFramework );
         }
+    }
+
+    /**
+     * Refuse to start an update when Composer cannot run in this process's
+     * environment.
+     *
+     * Step 6 is the first step to need Composer, by which point the release
+     * has been extracted over `base_path()` and the rollback needs Composer
+     * too. Checking here fails before anything on disk changes (#476).
+     *
+     * Runs `composer config home` rather than `composer --version`: the
+     * version is printed before Composer looks for its home directory, so that
+     * probe passes in an environment where `composer install` cannot start.
+     *
+     * Skipped when the install runs an operator's own full command, which
+     * cannot be rewritten into another Composer command. `COMPOSER_BINARY`
+     * takes precedence over such a command, so with it set the check runs.
+     *
+     * @since 2.19.2
+     *
+     * @throws UpdateException When Composer cannot run.
+     */
+    protected function assertComposerCanRun(): void
+    {
+        $command = $this->resolveComposerCommandFor( 'config home --no-interaction --no-plugins' );
+
+        if ( null === $command ) {
+            return;
+        }
+
+        $result = Process::timeout( 30 )
+            ->path( base_path() )
+            ->env( $this->composerEnvironment() )
+            ->run( $command );
+
+        if ( $result->successful() ) {
+            return;
+        }
+
+        $stderr = trim( $result->errorOutput() );
+
+        throw UpdateException::composerPreflightFailed(
+            $command,
+            (int) $result->exitCode(),
+            $this->redactProcessOutput( '' !== $stderr ? $stderr : trim( $result->output() ) ),
+        );
     }
 
     /**
@@ -959,11 +1388,6 @@ class ApplicationUpdateManager
     /**
      * Take the exclusive update lock, or refuse to start.
      *
-     * `flock` on a sentinel beside the state file — deliberately not a cache
-     * lock, since step 8 runs `cache:clear` and would drop it mid-run. The
-     * lock covers same-host concurrency, which is the realistic case here: the
-     * updater rewrites `base_path()` on the machine it runs on.
-     *
      * The recorded PID is the second line of defence. #256 added exactly the
      * artifact a mutex needs — a persistent `in_progress` marker carrying the
      * PID that wrote it — and never consulted it. A stale `in_progress` from a
@@ -972,7 +1396,7 @@ class ApplicationUpdateManager
      *
      * @since 2.7.1
      *
-     * @throws UpdateException When another update is already running.
+     * @throws UpdateException When another operation holds the lock.
      *
      * @return resource|null The held lock handle to pass to
      *                       releaseUpdateLock(), or null when locking was
@@ -980,56 +1404,11 @@ class ApplicationUpdateManager
      */
     protected function acquireUpdateLock()
     {
-        $path = $this->state()->path() . '.lock';
-
-        // On a fresh install the state directory does not exist yet — the
-        // store creates it lazily on its first write, which happens *after*
-        // this point. Without this, the very first update on a host would
-        // silently run unlocked.
-        $directory = dirname( $path );
-
-        if ( ! File::isDirectory( $directory ) ) {
-            try {
-                File::makeDirectory( $directory, 0700, true );
-            } catch ( Throwable $e ) {
-                // Fall through to the fopen failure path below, which logs
-                // and proceeds without concurrency protection.
-            }
-        }
-
-        $handle = @fopen( $path, 'cb' );
-
-        if ( false === $handle ) {
-            // The file lock is unavailable, but the state marker still records
-            // whether another run is live. Consult it before proceeding: an
-            // unwritable lock file must not become a licence to run a second
-            // concurrent update over the same tree.
-            $recordedPid = $this->runningUpdatePid();
-
-            if ( null !== $recordedPid ) {
-                throw UpdateException::updateAlreadyRunning( $recordedPid );
-            }
-
-            // An unwritable state directory already degrades the step marker
-            // to best-effort; it must not also block updates outright.
-            Log::warning( 'cms-framework: could not open the update lock file; proceeding without concurrency protection.', [
-                'path' => $path,
-            ] );
-
-            return null;
-        }
-
-        if ( ! flock( $handle, LOCK_EX | LOCK_NB ) ) {
-            fclose( $handle );
-
-            throw UpdateException::updateAlreadyRunning( $this->runningUpdatePid() );
-        }
-
-        $recordedPid = $this->runningUpdatePid();
+        $handle      = $this->acquireHostComposerLock();
+        $recordedPid = null === $handle ? null : $this->runningUpdatePid();
 
         if ( null !== $recordedPid ) {
-            flock( $handle, LOCK_UN );
-            fclose( $handle );
+            $this->releaseUpdateLock( $handle );
 
             throw UpdateException::updateAlreadyRunning( $recordedPid );
         }
@@ -1038,20 +1417,67 @@ class ApplicationUpdateManager
     }
 
     /**
+     * Take the lock shared by updates, rollbacks and plugin package installs.
+     *
+     * A rollback uses this without the recorded-PID check acquireUpdateLock()
+     * adds. It is how an operator recovers from a killed update, and once the
+     * lock is free a marker whose PID looks alive is most likely stale, with
+     * the PID reused by another process.
+     *
+     * @since 2.19.2
+     *
+     * @throws UpdateException When another operation holds the lock.
+     *
+     * @return resource|null The held lock handle, or null when the lock file
+     *                       could not be opened and the run is unprotected.
+     */
+    protected function acquireHostComposerLock()
+    {
+        $lock   = new HostComposerLock( $this->state() );
+        $handle = $lock->open();
+
+        if ( null !== $handle && $lock->lock( $handle ) ) {
+            return $handle;
+        }
+
+        $recordedPid = $this->runningUpdatePid();
+
+        if ( null !== $handle ) {
+            $lock->release( $handle );
+
+            throw null !== $recordedPid
+                ? UpdateException::updateAlreadyRunning( $recordedPid )
+                : UpdateException::hostComposerBusy();
+        }
+
+        // The file lock is unavailable, but the state marker still records
+        // whether another run is live. Consult it before proceeding: an
+        // unusable lock file must not become a licence to run a second
+        // concurrent update over the same tree.
+        if ( null !== $recordedPid ) {
+            throw UpdateException::updateAlreadyRunning( $recordedPid );
+        }
+
+        // An unwritable state directory already degrades the step marker
+        // to best-effort; it must not also block updates outright.
+        Log::warning( 'cms-framework: could not open the update lock file; proceeding without concurrency protection.', [
+            'path' => $lock->path(),
+        ] );
+
+        return null;
+    }
+
+    /**
      * Release the update lock.
      *
      * @since 2.7.1
      *
-     * @param  resource|null  $handle  Handle returned by acquireUpdateLock().
+     * @param  resource|null  $handle  Handle returned by acquireUpdateLock()
+     *                                 or acquireHostComposerLock().
      */
     protected function releaseUpdateLock( $handle ): void
     {
-        if ( ! is_resource( $handle ) ) {
-            return;
-        }
-
-        flock( $handle, LOCK_UN );
-        fclose( $handle );
+        ( new HostComposerLock( $this->state() ) )->release( $handle );
     }
 
     /**
@@ -1067,41 +1493,7 @@ class ApplicationUpdateManager
      */
     protected function runningUpdatePid(): ?int
     {
-        $state = $this->updateState();
-
-        if ( null === $state ) {
-            return null;
-        }
-
-        $status = UpdateRunStatus::tryFrom( is_string( $state['status'] ?? null ) ? $state['status'] : '' );
-
-        if ( UpdateRunStatus::InProgress !== $status ) {
-            return null;
-        }
-
-        $pid = $state['pid'] ?? null;
-
-        if ( ! is_int( $pid ) || $pid <= 0 || $pid === getmypid() ) {
-            return null;
-        }
-
-        // `posix_kill( $pid, 0 )` is the liveness probe; without the extension
-        // we cannot tell a live run from a stale marker, and refusing would be
-        // the safer of the two errors.
-        if ( ! function_exists( 'posix_kill' ) ) {
-            return $pid;
-        }
-
-        if ( posix_kill( $pid, 0 ) ) {
-            return $pid;
-        }
-
-        // `posix_kill` returns false both for a dead process (ESRCH) and for a
-        // live process this user may not signal (EPERM = 1) — the exact case
-        // of a root `auto_update` cron run versus a `www-data` queue worker.
-        // Only ESRCH means the run is gone; EPERM proves it still exists, so
-        // reconciliation must treat it as alive and leave the healthy run be.
-        return 1 === posix_get_last_error() ? $pid : null;
+        return $this->state()->runningPid();
     }
 
     /**
@@ -1157,6 +1549,9 @@ class ApplicationUpdateManager
     /**
      * Create a backup of the current installation.
      *
+     * Throws unless a complete archive is on disk, so an update never goes on
+     * without the snapshot its rollback needs (#477).
+     *
      * @since 1.0.0
      *
      * @throws UpdateException
@@ -1184,9 +1579,31 @@ class ApplicationUpdateManager
 
         // Add all files except excluded paths
         $excludePaths = config( 'cms.updates.exclude_from_update', [] );
-        $this->addDirectoryToZip( $zip, base_path(), '', $excludePaths );
 
-        $zip->close();
+        try {
+            $this->addDirectoryToZip( $zip, base_path(), '', $excludePaths );
+        } catch ( Throwable $e ) {
+            // Drop the queued files first. PHP writes an open archive when it
+            // is destroyed, and `update:rollback` would pick that partial
+            // backup as the newest one.
+            $zip->unchangeAll();
+            $this->captureWarning( static fn (): bool => $zip->close(), $reason );
+
+            throw UpdateException::backupFailed( $backupPath, $this->sanitizeForLog( $e->getMessage() ) );
+        }
+
+        // The files are only read and written here, so this is where a full
+        // disk shows up.
+        if ( ! $this->captureWarning( static fn (): bool => $zip->close(), $reason ) ) {
+            File::delete( $backupPath );
+
+            throw UpdateException::backupFailed( $backupPath, $this->sanitizeForLog( $reason ?? 'the archive could not be saved' ) );
+        }
+
+        // Closing an archive with no files succeeds without writing one.
+        if ( ! is_file( $backupPath ) ) {
+            throw UpdateException::backupFailed( $backupPath, 'there were no files to back up' );
+        }
 
         $this->backupPath = $backupPath;
 
@@ -1203,6 +1620,8 @@ class ApplicationUpdateManager
      * @param  string  $sourcePath  Source directory path
      * @param  string  $localPath  Local path in ZIP
      * @param  array<string>  $excludePaths  Paths to exclude
+     *
+     * @throws RuntimeException When a file cannot be read.
      */
     protected function addDirectoryToZip( ZipArchive $zip, string $sourcePath, string $localPath, array $excludePaths ): void
     {
@@ -1230,8 +1649,9 @@ class ApplicationUpdateManager
                 continue;
             }
 
-            // Verify the resolved path starts with base_path() to prevent traversal issues
-            if ( ! str_starts_with( $filePath, $basePath ) ) {
+            // Verify the resolved path sits under base_path(). The separator
+            // matters: `/srv/app-shared` also starts with `/srv/app`.
+            if ( ! str_starts_with( $filePath, $basePath . DIRECTORY_SEPARATOR ) ) {
                 // File is outside base path (symlink or external) - log and skip
                 Log::warning( 'Skipping file outside base path during backup', [
                     'file'      => $filePath,
@@ -1249,8 +1669,15 @@ class ApplicationUpdateManager
                 continue;
             }
 
-            $zipPath = $localPath . DIRECTORY_SEPARATOR . $relativePath;
-            $zip->addFile( $filePath, $zipPath );
+            // No leading separator when `$localPath` is empty: rollback reads
+            // `/app/Foo.php` as an absolute path (#477).
+            $zipPath = '' === $localPath ? $relativePath : $localPath . DIRECTORY_SEPARATOR . $relativePath;
+
+            // Checked here because closing the archive reports an unreadable
+            // file without naming it.
+            if ( ! is_readable( $filePath ) || ! $zip->addFile( $filePath, $zipPath ) ) {
+                throw new RuntimeException( "could not read {$relativePath}" );
+            }
         }
     }
 
@@ -1912,6 +2339,7 @@ class ApplicationUpdateManager
 
         $result = Process::timeout( $timeout )
             ->path( base_path() )
+            ->env( $this->composerEnvironment() )
             ->run( $command );
 
         if ( $result->successful() ) {
@@ -1933,7 +2361,7 @@ class ApplicationUpdateManager
             return;
         }
 
-        throw UpdateException::composerInstallFailed( $result->errorOutput(), $composerFilesDiverged );
+        throw UpdateException::composerInstallFailed( $this->redactProcessOutput( $result->errorOutput() ), $composerFilesDiverged );
     }
 
     /**
@@ -2001,6 +2429,7 @@ class ApplicationUpdateManager
 
         $result = Process::timeout( $timeout )
             ->path( base_path() )
+            ->env( $this->composerEnvironment() )
             ->run( $command );
 
         if ( $result->successful() ) {
@@ -2016,7 +2445,7 @@ class ApplicationUpdateManager
             'Stale composer.lock recovery failed: the targeted `composer update` could not resolve the flagged packages either; the update will roll back.',
             [
                 'packages' => $packages,
-                'output'   => $result->errorOutput(),
+                'output'   => $this->redactProcessOutput( $result->errorOutput() ),
             ],
         );
 
@@ -2097,6 +2526,24 @@ class ApplicationUpdateManager
         $args = 'update ' . implode( ' ', array_map( 'escapeshellarg', $packages ) )
             . ' --with-all-dependencies --no-dev --no-interaction --optimize-autoloader';
 
+        return $this->resolveComposerCommandFor( $args );
+    }
+
+    /**
+     * Build a Composer command other than the install, using the same binary
+     * discovery as `resolveComposerCommand()`.
+     *
+     * Returns `null` when the operator has overridden the full install
+     * command, which cannot be safely rewritten into another one.
+     *
+     * @since 2.19.2
+     *
+     * @param  string  $args  Composer sub-command and flags.
+     *
+     * @return string|null The command, or null when it cannot be derived.
+     */
+    protected function resolveComposerCommandFor( string $args ): ?string
+    {
         $envBinary = $this->envComposerBinary();
         if ( null !== $envBinary ) {
             return $this->buildComposerCommand( $envBinary, $args );
@@ -2458,6 +2905,7 @@ class ApplicationUpdateManager
 
         $result = Process::timeout( 10 )
             ->path( base_path() )
+            ->env( $this->composerEnvironment() )
             ->run( $command );
 
         if ( ! $result->successful() ) {
@@ -2485,7 +2933,7 @@ class ApplicationUpdateManager
                 $binary,
                 $php,
                 (int) $result->exitCode(),
-                $detail,
+                $this->redactProcessOutput( $detail ),
             );
         }
     }
@@ -3791,7 +4239,7 @@ class ApplicationUpdateManager
         // maintenance mode, write a backup ZIP under `storage/`, and pull the
         // release archive to a temp file. A snapshot restore therefore has
         // nothing to undo, and when the restore itself trips (a truncated
-        // backup, a `ZipArchive::extractTo()` that returns false partway) it
+        // backup, a file that cannot be written) it
         // manufactures a scary `Rollback failed … Manual intervention
         // required` error over a completely clean tree — exactly what #336
         // reports for a `VerifyChecksum` refusal on a source that did not

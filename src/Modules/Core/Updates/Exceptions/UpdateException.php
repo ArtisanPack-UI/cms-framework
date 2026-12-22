@@ -59,10 +59,14 @@ class UpdateException extends CMSFrameworkException
      * Backup creation failed.
      *
      * @since 1.0.0
+     * @since 2.19.2 Added the `$reason` parameter.
+     *
+     * @param  string  $path  Path the backup was being written to.
+     * @param  string|null  $reason  Why it failed, when known.
      */
-    public static function backupFailed( string $path ): self
+    public static function backupFailed( string $path, ?string $reason = null ): self
     {
-        return new self( "Failed to create backup at: {$path}" );
+        return new self( "Failed to create backup at: {$path}" . ( null === $reason ? '' : " ( {$reason} )" ) );
     }
 
     /**
@@ -314,6 +318,30 @@ class UpdateException extends CMSFrameworkException
     }
 
     /**
+     * Composer could not run in the updating process's environment, so the
+     * update was refused before its first step.
+     *
+     * @since 2.19.2
+     *
+     * @param  string  $command  The Composer command that was tried.
+     * @param  int  $exitCode  Its exit code.
+     * @param  string  $detail  Its captured output.
+     */
+    public static function composerPreflightFailed( string $command, int $exitCode, string $detail ): self
+    {
+        $detail = '' === $detail ? '(no output captured)' : $detail;
+
+        return new self(
+            'Composer cannot run in this environment, so the update was not started and the site was not changed. '
+            . "Ran: {$command}. Exit code: {$exitCode}. Output: {$detail}. "
+            . 'Check the environment of the process running the update (a queue worker, PHP-FPM or a shell). '
+            . '`COMPOSER_BINARY` sets the path to composer, `CMS_PHP_BINARY` the CLI PHP binary that runs it, '
+            . 'and `CMS_UPDATES_COMPOSER_HOME` the Composer home directory used when neither `HOME` nor '
+            . '`COMPOSER_HOME` is set.',
+        );
+    }
+
+    /**
      * Rollback failed after an initial update failure. Preserves the original
      * error message so the operator can see *why* the update failed alongside
      * the rollback failure.
@@ -348,6 +376,35 @@ class UpdateException extends CMSFrameworkException
     }
 
     /**
+     * Some files could not be restored from the backup.
+     *
+     * Names the first five. The log and `update:status` have the full list.
+     *
+     * @since 2.19.2
+     *
+     * @param  array<int, array{entry: string, reason: string, target: string}>  $failures  Entries that failed.
+     * @param  int  $total  Entries the rollback tried to restore.
+     * @param  string  $backupPath  Path to the backup ZIP.
+     */
+    public static function rollbackEntriesFailed( array $failures, int $total, string $backupPath ): self
+    {
+        $shown = array_map(
+            static fn ( array $failure ): string => "{$failure['entry']}: {$failure['reason']} ( target: {$failure['target']} )",
+            array_slice( $failures, 0, 5 ),
+        );
+        $more  = count( $failures ) - count( $shown );
+
+        return self::rollbackFailed( sprintf(
+            '%d of %d files could not be restored from %s — %s%s',
+            count( $failures ),
+            $total,
+            $backupPath,
+            implode( '; ', $shown ),
+            $more > 0 ? "; and {$more} more, listed in the log" : '',
+        ) );
+    }
+
+    /**
      * No update available.
      *
      * @since 1.0.0
@@ -372,6 +429,21 @@ class UpdateException extends CMSFrameworkException
             . 'Wait for it to finish, or run `php artisan update:status` to see where it got to.',
             null === $pid ? '' : " ( PID {$pid} )",
         ) );
+    }
+
+    /**
+     * Something else on this host holds the lock that updates, rollbacks and
+     * plugin package installs share.
+     *
+     * @since 2.19.2
+     */
+    public static function hostComposerBusy(): self
+    {
+        return new self(
+            'An application update, a rollback or a plugin package install is already running on this host. Each one changes '
+            . '`composer.json`, `composer.lock` and `vendor/`, so only one can run at a time. Nothing was changed; '
+            . 'try again once it finishes.',
+        );
     }
 
     /**

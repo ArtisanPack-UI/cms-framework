@@ -1,3 +1,8 @@
+---
+title: Self-Updater
+menu_order: 76
+---
+
 # Self-Updater
 
 The framework ships a self-updater that downloads a release archive, extracts it, runs `composer install`, executes migrations, and rolls back on failure. The bulk of it is transparent, but a few knobs matter on hosts where composer isn't on the PHP-FPM pool's `PATH`.
@@ -139,9 +144,39 @@ scheduled `auto_update` racing an operator's `update:perform` — is refused wit
 one. Interleaved runs produce a tree no rollback repairs, because the second
 run's backup snapshots the first run's half-applied state.
 
+Since 2.19.2 the same lock covers everything that changes the host's
+`composer.json`, `composer.lock` and `vendor/`: updates, rollbacks and
+[plugin package installs](plugin-authoring.md). Whichever starts second is
+refused before it changes anything, and can be tried again once the first
+finishes:
+
+| Refused | Error |
+|---------|-------|
+| `performUpdate()`, before step 1 | `UpdateException::updateAlreadyRunning()` when the update record names a running update, otherwise `UpdateException::hostComposerBusy()` |
+| `rollback()` and `update:rollback` | The same two |
+| A plugin install, update or activation that needs a package | The plugin fails closed, with the reason |
+
+An update's automatic rollback runs under the lock the update already holds.
+Code that has more to do to the application tree after `rollback()` can keep the
+lock with `withRollbackLock()`:
+
+```php
+$manager->withRollbackLock( function () use ( $manager, $backupPath ): void {
+    $manager->rollback( $backupPath );
+    $manager->removeOrphanedExtractionAdditions();
+} );
+```
+
+The lock covers one host. It is a file named after `cms.updates.state_path` with
+`.lock` added, by default `storage/framework/cms-update-state.json.lock`. If it
+can't be opened, an update or rollback logs a warning and runs without it, and a
+plugin package install is refused.
+
 The lock is deliberately **not** a cache lock: step 8 runs `cache:clear` and
 would drop it mid-run. As a second line of defence, a persisted `in_progress`
-record whose recorded PID is still alive also blocks a new run. A stale marker
+record whose recorded PID is still alive also blocks a new update or plugin
+package install. It doesn't block a rollback once the lock is free, because
+rolling back is how you recover from a killed update. A stale marker
 from a `kill -9`'d run does not wedge the updater — liveness is checked, not
 just presence.
 
@@ -197,7 +232,7 @@ userinfo of the request URL redacted, so a `?token=` credential does not reach
 logs or scheduler output through a connection failure.
 
 Plugins and themes opt in per slug through `updateTokens` — see
-[[plugin-authoring]] and [[themes/Updating]].
+[plugin-authoring](plugin-authoring.md) and [Updating](themes/updating.md).
 
 ## Metadata request path
 
@@ -228,6 +263,26 @@ The download path still uses `Http::sink()` — it's shielded by a `withResponse
    When discovery fails, the framework logs a structured `Log::warning` with the `is_file()`/`is_executable()` result for each candidate path, the current `php_sapi`, and a pointer at the fix. When a resolved binary later fails to verify (the rollback probe below), the raised `UpdateException` — `configuredComposerBinaryMissing` for a configured path PHP cannot see, otherwise `composerVerificationFailed` with the resolved binary, PHP interpreter, exit code, and captured output — carries enough detail that operators can distinguish a wrong-path failure from a PHP-FPM sandboxed-stat failure (macOS Herd Pro sandboxes `/opt/homebrew/*`; chrooted FPM pools and restrictive `open_basedir` behave the same way) without digging through the log.
 
 4. **Bare `composer install ...`** — the pre-2.5.3 behavior, kept as a final fallback.
+
+## Composer home directory (2.19.2)
+
+Composer won't run an install unless `HOME` or `COMPOSER_HOME` is set. Supervisor sets neither for the processes it starts, so a queue worker run as a Laravel Forge daemon has no home directory. When both are missing or empty (on Windows, `APPDATA` and `COMPOSER_HOME`), the framework sets `COMPOSER_HOME` for each Composer process it starts: the update's install, the stale-lock recovery, the rollback, and [plugin package installs](plugin-authoring.md#composer-package-dependencies).
+
+The fallback is `storage/composer`. Composer creates it on first use and keeps its cache there, so add it to your site's `.gitignore`. If your site installs private packages, that directory won't have your Composer credentials. Set `CMS_UPDATES_COMPOSER_HOME` to the absolute path of the Composer home that holds your `auth.json`:
+
+```dotenv
+CMS_UPDATES_COMPOSER_HOME=/home/forge/.config/composer
+```
+
+A process that already has `HOME` or `COMPOSER_HOME` keeps using it, and this setting is ignored.
+
+### Composer preflight
+
+Before step 1, `performUpdate()` runs `composer config home` with the environment the install will use. If it fails, the update stops with `UpdateException::composerPreflightFailed()`, which includes the command, exit code and output. Only the update lock file has been written at that point. The site and its code are unchanged, so there is nothing to roll back. A queued update is recorded as `failed` with the same message.
+
+Credentials in URLs, common secret keys and excerpts of invalid JSON files such as `auth.json` are masked in the Composer output the updater reports.
+
+The preflight doesn't use `composer --version`, because Composer prints its version without looking for a home directory. It is skipped when `cms.updates.composer_install_command` is overridden and `COMPOSER_BINARY` is not set, since the framework can't turn a custom command into another Composer command. When `COMPOSER_BINARY` is set, the preflight and the install both use that binary.
 
 ## PHP interpreter used to invoke composer
 
@@ -298,6 +353,10 @@ Content-hashed Vite bundles under `public/build` accumulate across releases — 
 - **Backups outside the configured directory are refused.** `update:rollback` with no argument picks the newest `backup-*.zip` by mtime. Any other vulnerability yielding a file write under `storage/` would otherwise let an attacker plant a backup and wait for a restore. Pass `--allow-external` to restore from a path outside `cms.updates.backup_path`.
 - **Rollback is skipped once the update is fully applied.** A failure at steps 8-10 (`cache:clear`, cleanup, `up`) happens *after* the code and schema are updated, so restoring the snapshot would discard a working install and leave old code against a new schema. Those failures log and point at `update:status`, which prints the commands to finish forward.
 - **A failed rollback is reported as such.** The `Failed` status label used to read `Failed (rolled back)` unconditionally, so an operator facing the most dangerous state this updater produces was told the tree had been restored. A separate `rolled_back` field now records `true` / `false` / `null` (not attempted), and `update:status` renders each distinctly.
+- **Files are restored one at a time (2.19.2).** A file that can't be written doesn't stop the restore. Rollback writes the rest, then throws `UpdateException::rollbackEntriesFailed()` without running `composer install`. The message names the first five files, each with the reason (permission denied, a directory in the way, a checksum mismatch) and the type, mode and owner of what was at the path. The log and `update:status` list every file, and the update record holds them in `rollback_failures`, so you know which files to restore by hand.
+- **An update needs a complete backup (2.19.2).** If a file can't be read, the archive can't be saved, or there is nothing to back up, the update stops at step 2 with `UpdateException::backupFailed()`, before it downloads anything. The message gives the reason. To update without a backup, turn off `cms.updates.backup_enabled`.
+- **Disk space is checked first (2.19.2).** If restoring the backup would grow the application by more than the free disk space, rollback stops before it writes any file.
+- **Backups from 2.7.1 through 2.19.1 can be restored again (2.19.2).** Those versions wrote backup entries with a leading `/`, then refused them on rollback as absolute paths, so every rollback failed with "backup extraction failed partway" and restored nothing. Rollback now accepts both forms.
 
 ## Dependency installation: `composer.lock` ships with the release
 
@@ -317,7 +376,7 @@ Before invoking composer, the framework compares the on-disk `composer.lock`'s `
 
 What it keeps is the *diagnosis*. When composer itself fails over a genuinely unsatisfiable lock, its own message is actively misleading:
 
-```
+```text
 - Required package "artisanpack-ui/cms-framework" is in the lock file as "2.5.4" but that
   does not satisfy your constraint "^2.7.0". This usually happens when composer files are
   incorrectly merged or the composer.json file is manually edited.
@@ -341,7 +400,7 @@ This does mean the recovered packages land on a freshly resolved version rather 
 
 **Recovering an install by hand.** Recovery is automatic on 2.8.0+, but an install *arriving* at 2.8.0 from an affected line first has to run the update that carries it — and that first update is the one the stale lock can block, before 2.8.0's recovery code is in place to catch it. If the in-app updater aborts on a message like the one above, run this once on the host and then retry the update:
 
-```
+```bash
 composer update artisanpack-ui/cms-framework --with-all-dependencies
 ```
 
@@ -504,7 +563,7 @@ Only connections that actually carry the setting are checked; SQS expresses the 
 - **`$tries` is 1 and not configurable.** A retry would restart the update at step 1 over a tree the previous attempt had already partly overwritten — extracting a second release over a half-extracted first one, which is the interleaving the `flock` sentinel exists to prevent, reintroduced by the queue rather than by a concurrent caller.
 - **The `flock` sentinel is still the real guarantee.** The job's `ShouldBeUnique` lock lives in the cache, and step 8 of the update runs `cache:clear` — so it is dropped near the end of every successful run. The [concurrency guard](#concurrent-updates-271) inside `performUpdate()` is unaffected by any cache flush.
 - **A killed job does not leave the site down.** `PerformUpdateJob::failed()` reconciles the persisted record: a run killed by the worker timeout is stamped `interrupted` and maintenance mode is lifted according to `cms.updates.lift_maintenance_on_interrupt` — including the step-aware default, which keeps the site down when the job died in a half-applied step (5-7) — and a job that failed before the update started is stamped `failed` rather than left claiming `queued` forever. A run that already recorded its own outcome is left alone, so the real error is never replaced by the worker's generic one.
-- **Reconciliation only ever touches its own run.** A failing job can be handed a record it does not own — losing the `flock` race throws `updateAlreadyRunning` before `performUpdate()`'s bookkeeping starts, and a `retry_after` redelivery arrives having done no work at all. Both would otherwise mark a healthy in-flight run `interrupted` and run `artisan up` on a site that is mid-extraction. `failed()` checks the recorded PID for liveness first and leaves other processes' runs alone.
+- **Reconciliation only ever touches its own run.** A failing job can be handed a record it does not own — losing the `flock` race throws before `performUpdate()`'s bookkeeping starts, and a `retry_after` redelivery arrives having done no work at all. Both would otherwise mark a healthy in-flight run `interrupted` and run `artisan up` on a site that is mid-extraction. `failed()` checks the recorded PID for liveness first and leaves other processes' runs alone.
 - **`update:status --clear` really resets.** The record lives in `storage/` and the dispatch lock lives in the cache, so they can desynchronise. Clearing the record releases the lock too — otherwise clearing a stuck `queued` record left dispatch refusing with "an update is already queued" while `update:status` reported that none had ever been recorded, recoverable only by `cache:clear` or by waiting out the TTL.
 
 ### Wiring the admin UI
@@ -538,6 +597,7 @@ When the host's installed version changes *out-of-band* (a manual `composer inst
 | `cms.updates.current_version_config_key` | Config key the updater reads the installed version from. Default `'app.version'`. As of *2.8.0* this is actually honoured by `UpdateInfo::resolveCurrentVersion()` — a host that stores its version elsewhere points this at that key. |
 | `cms.updates.check_frequency` | **Advisory** cadence string (default `'daily'`, env `UPDATE_CHECK_FREQUENCY`). The framework registers the `update:check-scheduled` command but does **not** schedule it — the host must wire it into its own scheduler, e.g. `Schedule::command('update:check-scheduled')->daily()` in `routes/console.php`. |
 | `cms.updates.composer_binary` | Absolute path to composer; priority-1 override, populated from `env('COMPOSER_BINARY')`. |
+| `cms.updates.composer_home` | Absolute path used as `COMPOSER_HOME` when neither `HOME` nor `COMPOSER_HOME` is set. Null uses `storage/composer`. Env: `CMS_UPDATES_COMPOSER_HOME`. |
 | `cms.updates.composer_install_command` | Full command; overrides discovery when non-default. |
 | `cms.updates.composer_timeout` | Seconds to wait for composer install (default 600). |
 | `cms.updates.allow_unverified_updates` | Opt-in to warn-and-continue when the source omits a SHA-256 checksum. Default `false`. Env: `CMS_UPDATES_ALLOW_UNVERIFIED`. |
@@ -561,6 +621,7 @@ Environment variables:
 | `UPDATE_APPLICATION_SLUG` | Slug identifying the application to the update source and keying its update-check cache. Default `application`. |
 | `UPDATE_CHECK_FREQUENCY` | Advisory cadence for `update:check-scheduled`; the host still has to schedule the command. Default `daily`. |
 | `COMPOSER_BINARY` | Absolute path to composer, exposed to `cms.updates.composer_binary` via `env()`. |
+| `CMS_UPDATES_COMPOSER_HOME` | Absolute path to the Composer home directory used when neither `HOME` nor `COMPOSER_HOME` is set. Default `storage/composer`. |
 | `CMS_PHP_BINARY` | Absolute path to a CLI PHP binary; overrides `PHP_BINARY` when the updater invokes composer. |
 | `CMS_UPDATES_ALLOW_UNVERIFIED` | Boolean; opts into warn-and-continue when the source omits a SHA-256 checksum. |
 | `CMS_UPDATES_LIFT_MAINTENANCE_ON_INTERRUPT` | `'step_aware'` (default), `true`, or `false`. Step-aware keeps the site down only for interruptions in the half-applied steps 5-7; `false` leaves it down after any interruption; `true` always lifts. |

@@ -21,6 +21,7 @@
 
 # Documentation
 /docs               export-ignore
+/.planning          export-ignore
 /CONTRIBUTING.md    export-ignore
 /COVERAGE.md        export-ignore
 /SKIPPED_TESTS.md   export-ignore

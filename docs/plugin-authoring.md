@@ -1,24 +1,15 @@
+---
+title: Plugin Author Guide
+menu_order: 72
+---
+
 # Plugin Author Guide
 
 Plugins extend the CMS Framework with new content types, custom fields, admin
 pages, nav entries, hooks, and — in hosts that ship a Module Federation runtime
 — React admin components. This guide walks through every piece a plugin author
 needs and points at the reference example under
-[`examples/hello-world-plugin/`](../examples/hello-world-plugin/).
-
-- [Plugin lifecycle](#plugin-lifecycle)
-- [`plugin.json` manifest schema](#pluginjson-manifest-schema)
-- [Base `PluginServiceProvider`](#base-pluginserviceprovider)
-- [Registering an admin page](#registering-an-admin-page)
-- [Registering nav entries](#registering-nav-entries)
-- [Migrations](#migrations)
-- [Uninstalling](#uninstalling)
-- [Hook subscriptions](#hook-subscriptions)
-- [Registering custom field types](#registering-custom-field-types)
-- [Injecting edit-screen panels & tabs](#injecting-edit-screen-panels--tabs)
-- [Federated React modules](#federated-react-modules)
-- [Versioning & host compatibility](#versioning--host-compatibility)
-- [Testing your plugin](#testing-your-plugin)
+[`examples/hello-world-plugin/`](https://github.com/ArtisanPack-UI/cms-framework/blob/main/examples/hello-world-plugin/).
 
 ## Plugin lifecycle
 
@@ -328,7 +319,7 @@ breaking route registration.
 ## Registering nav entries
 
 `registerNavEntry()` writes an entry to the framework's `PluginRegistry`; the
-host's admin shell reads it via the `ap.admin.menu` filter. Entries are
+host's admin shell reads it via the `ap.cmsFramework.admin.menu` filter. Entries are
 identified by `slug` and are idempotent — repeated registrations from the same
 plugin ( e.g. under Octane workers ) overwrite instead of accumulating.
 
@@ -468,7 +459,7 @@ addAction( 'ap.contentTypes.created', function ( $contentType ) {
     logger()->info( 'A content type was created: ' . $contentType->slug );
 } );
 
-addFilter( 'ap.admin.contentEdit.saveData', function ( array $data, array $context ): array {
+addFilter( 'ap.cmsFramework.admin.contentEdit.saveData', function ( array $data, array $context ): array {
     if ( 'post' === $context['contentType'] ) {
         $data['metadata']['reviewed_at'] = now()->toIso8601String();
     }
@@ -477,7 +468,7 @@ addFilter( 'ap.admin.contentEdit.saveData', function ( array $data, array $conte
 } );
 ```
 
-Full hook reference: [`docs/Hooks-and-Events.md`](./Hooks-and-Events.md).
+Full hook reference: [Hooks](reference/hooks.md).
 
 ## Registering custom field types
 
@@ -507,7 +498,7 @@ the `ContentEditExtensions` manager to render plugin-supplied panels and tabs.
 Register from your provider's `boot()`:
 
 ```php
-addFilter( 'ap.admin.contentEdit.panels', function ( array $panels ): array {
+addFilter( 'ap.cmsFramework.admin.contentEdit.panels', function ( array $panels ): array {
     $panels[] = [
         'slug'         => 'hello-world.seo',
         'title'        => __( 'SEO' ),
@@ -522,10 +513,10 @@ addFilter( 'ap.admin.contentEdit.panels', function ( array $panels ): array {
 
 Filters:
 
-- `ap.admin.contentEdit.panels` — sidebar/right-column panels
-- `ap.admin.contentEdit.tabs` — tabs above the main editor
-- `ap.admin.contentEdit.beforeEditor` / `afterEditor` — blocks above/below the editor
-- `ap.admin.contentEdit.saveData` — pre-persistence transform of the save payload
+- `ap.cmsFramework.admin.contentEdit.panels` — sidebar/right-column panels
+- `ap.cmsFramework.admin.contentEdit.tabs` — tabs above the main editor
+- `ap.cmsFramework.admin.contentEdit.beforeEditor` / `afterEditor` — blocks above/below the editor
+- `ap.cmsFramework.admin.contentEdit.saveData` — pre-persistence transform of the save payload
 
 Entry shape: `{ slug, title, component, order?, contentTypes?, capability? }`.
 `contentTypes` accepts `['*']` for "all" or an explicit list.
@@ -638,7 +629,7 @@ build. Source maps ( `.map` ) are served if you ship them.
 
 An example Module Federation config, Vite build, and remoteEntry contract live
 in the Keystone CMS docs. See
-[`examples/hello-world-plugin/`](../examples/hello-world-plugin/) for a stub
+[`examples/hello-world-plugin/`](https://github.com/ArtisanPack-UI/cms-framework/blob/main/examples/hello-world-plugin/) for a stub
 that pairs a Blade admin page with a `federated_module` declaration that
 Keystone can consume.
 
@@ -839,6 +830,12 @@ existing lock, and every install is logged. This is controlled by
 `cms.plugins.autoInstallComposerDependencies`, which is **on by default** since
 2.16.0 (it was off before).
 
+**One at a time.** *(2.19.2)* A package install shares a lock with application
+updates, rollbacks and other plugins' package installs, because they all change
+the same Composer files. If one of them is running, the install fails closed and
+says so; try again once it finishes. See
+[Concurrent updates](self-updater.md#concurrent-updates-271).
+
 **OPcache.** With `opcache.validate_timestamps=0`, PHP-FPM never re-reads the
 autoloader and package manifest that `composer require` rewrites, so the
 framework resets OPcache after an install *(2.18.0)*. From a web request it calls
@@ -893,6 +890,10 @@ container image. Install and update then never touch the `composer` block, and
 activation fails closed until the operator has installed the declared packages
 themselves — the behavior before 2.16.0. `PLUGINS_COMPOSER_BINARY`
 overrides the resolved `composer` command for sandboxed PHP-FPM pools.
+
+When the process has neither `HOME` nor `COMPOSER_HOME`, such as a queue worker
+under supervisor, Composer runs with the
+[fallback home directory](self-updater.md#composer-home-directory-2192).
 
 ## Shipping updates
 
@@ -1070,7 +1071,7 @@ a successful update runs `route:clear`, `config:clear` and `view:clear`, so
 routes the new version adds or renames resolve under `route:cache`. The clear
 runs after the `updated` hook. An active plugin is already cleared by the
 deactivate / activate around the update, so the extra clear only runs for an
-inactive one. See [Configuration](./Configuration.md#plugin-framework-cache-clearing).
+inactive one. See [Configuration](reference/configuration.md#plugin-framework-cache-clearing).
 
 **Going live on production hosts (2.18.0).** After a successful update,
 whatever `autoClearFrameworkCaches` says, the config, route and event caches the
@@ -1140,4 +1141,4 @@ after a skipped reset. See
 
 ---
 
-Reference plugin: [`examples/hello-world-plugin/`](../examples/hello-world-plugin/).
+Reference plugin: [`examples/hello-world-plugin/`](https://github.com/ArtisanPack-UI/cms-framework/blob/main/examples/hello-world-plugin/).
