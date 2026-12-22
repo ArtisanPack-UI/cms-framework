@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Queued updates run Composer when the worker has no `HOME`** ([#476](https://github.com/ArtisanPack-UI/cms-framework/issues/476)). Supervisor doesn't set `HOME` for the processes it starts, and Composer won't install without `HOME` or `COMPOSER_HOME`. An update run from such a queue worker failed at step 6, after the release had been extracted, and the rollback failed the same way. The self-updater and plugin package installs now run Composer with `COMPOSER_HOME` set to `storage/composer` when neither variable is set. The new `cms.updates.composer_home` setting (`CMS_UPDATES_COMPOSER_HOME`) changes that path. `performUpdate()` also runs `composer config home` before its first step and throws `UpdateException::composerPreflightFailed()` if it fails, so an environment where Composer can't start stops the update before the site changes. The check is skipped when `cms.updates.composer_install_command` is overridden and `COMPOSER_BINARY` is not set.
+- **The self-updater masks credentials in Composer's output** ([#476](https://github.com/ArtisanPack-UI/cms-framework/issues/476)). A failed Composer run could put a token into the exception, the log and the update record, from a URL with credentials or from the part of an invalid `auth.json` that Composer quotes. The updater now masks its output as plugin package installs do, and both mask those JSON excerpts.
+
 ## [2.19.1] - 2026-12-12
 
 ### Fixed

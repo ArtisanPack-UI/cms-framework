@@ -314,6 +314,30 @@ class UpdateException extends CMSFrameworkException
     }
 
     /**
+     * Composer could not run in the updating process's environment, so the
+     * update was refused before its first step.
+     *
+     * @since 2.19.2
+     *
+     * @param  string  $command  The Composer command that was tried.
+     * @param  int  $exitCode  Its exit code.
+     * @param  string  $detail  Its captured output.
+     */
+    public static function composerPreflightFailed( string $command, int $exitCode, string $detail ): self
+    {
+        $detail = '' === $detail ? '(no output captured)' : $detail;
+
+        return new self(
+            'Composer cannot run in this environment, so the update was not started and the site was not changed. '
+            . "Ran: {$command}. Exit code: {$exitCode}. Output: {$detail}. "
+            . 'Check the environment of the process running the update (a queue worker, PHP-FPM or a shell). '
+            . '`COMPOSER_BINARY` sets the path to composer, `CMS_PHP_BINARY` the CLI PHP binary that runs it, '
+            . 'and `CMS_UPDATES_COMPOSER_HOME` the Composer home directory used when neither `HOME` nor '
+            . '`COMPOSER_HOME` is set.',
+        );
+    }
+
+    /**
      * Rollback failed after an initial update failure. Preserves the original
      * error message so the operator can see *why* the update failed alongside
      * the rollback failure.

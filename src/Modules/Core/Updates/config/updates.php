@@ -144,6 +144,24 @@ return [
     */
     'composer_binary' => env( 'COMPOSER_BINARY' ),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Composer Home Fallback
+    |--------------------------------------------------------------------------
+    |
+    | Composer won't run an install unless `HOME` or `COMPOSER_HOME` is set,
+    | and supervisor sets neither for the queue workers it starts. When both
+    | are missing, the framework runs Composer with `COMPOSER_HOME` set to this
+    | absolute path. Null uses `storage/composer`.
+    |
+    | Point it at an existing Composer home, e.g. `/home/forge/.config/composer`,
+    | if private packages need the credentials in its `auth.json`. It also
+    | applies to plugin package installs, and is ignored when the process
+    | already has `HOME` or `COMPOSER_HOME`.
+    |
+    */
+    'composer_home' => env( 'CMS_UPDATES_COMPOSER_HOME' ),
+
     'composer_timeout' => 600, // 10 minutes
 
     /*
