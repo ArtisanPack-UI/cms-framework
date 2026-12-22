@@ -833,8 +833,9 @@ class ApplicationUpdateManager
      * version is printed before Composer looks for its home directory, so that
      * probe passes in an environment where `composer install` cannot start.
      *
-     * Skipped when the operator has overridden the full install command, which
-     * cannot be rewritten into another Composer command.
+     * Skipped when the install runs an operator's own full command, which
+     * cannot be rewritten into another Composer command. `COMPOSER_BINARY`
+     * takes precedence over such a command, so with it set the check runs.
      *
      * @since 2.19.2
      *

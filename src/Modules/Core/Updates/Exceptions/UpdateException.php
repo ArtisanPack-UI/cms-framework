@@ -328,7 +328,7 @@ class UpdateException extends CMSFrameworkException
         $detail = '' === $detail ? '(no output captured)' : $detail;
 
         return new self(
-            'Composer cannot run in this environment, so the update was not started and nothing was changed. '
+            'Composer cannot run in this environment, so the update was not started and the site was not changed. '
             . "Ran: {$command}. Exit code: {$exitCode}. Output: {$detail}. "
             . 'Check the environment of the process running the update (a queue worker, PHP-FPM or a shell). '
             . '`COMPOSER_BINARY` sets the path to composer, `CMS_PHP_BINARY` the CLI PHP binary that runs it, '

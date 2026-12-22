@@ -110,17 +110,35 @@ describe( 'the Composer environment (#476)', function (): void {
             ->toBe( [ 'COMPOSER_HOME' => storage_path( 'composer' ) ] );
     } );
 
-    it( 'adds nothing when a home directory is already set', function ( string $name ): void {
+    it( 'passes on a home directory that is already set', function ( string $name ): void {
         setComposerTestEnv( $name, '/home/tester' );
         config()->set( 'cms.updates.composer_home', '/ignored' );
 
-        expect( invokeMethod( new ApplicationUpdateManager, 'composerEnvironment' ) )->toBe( [] );
+        expect( invokeMethod( new ApplicationUpdateManager, 'composerEnvironment' ) )->toBe( [ $name => '/home/tester' ] );
     } )->with( [ 'HOME', 'COMPOSER_HOME' ] );
 
     it( 'respects a COMPOSER_HOME that only the .env file sets', function (): void {
         $_ENV['COMPOSER_HOME'] = '/from/dotenv';
 
-        expect( invokeMethod( new ApplicationUpdateManager, 'composerEnvironment' ) )->toBe( [] );
+        expect( invokeMethod( new ApplicationUpdateManager, 'composerEnvironment' ) )
+            ->toBe( [ 'COMPOSER_HOME' => '/from/dotenv' ] );
+    } );
+
+    it( 'reaches a real subprocess when only putenv() set the home directory', function (): void {
+        // phpcs:ignore ArtisanPackUI.Security.ValidatedSanitizedInput.SuperglobalNotSanitized
+        $server = $_SERVER;
+        // phpcs:ignore ArtisanPackUI.Security.ValidatedSanitizedInput.SuperglobalNotSanitized
+        unset( $_SERVER['HOME'] );
+        putenv( 'HOME=/from/putenv' );
+
+        try {
+            $result = Process::env( invokeMethod( new ApplicationUpdateManager, 'composerEnvironment' ) )
+                ->run( [ PHP_BINARY, '-r', 'echo getenv( "HOME" );' ] );
+        } finally {
+            $_SERVER = $server;
+        }
+
+        expect( $result->output() )->toBe( '/from/putenv' );
     } );
 } );
 
@@ -215,6 +233,15 @@ describe( 'the Composer preflight (#476)', function (): void {
         Process::assertRanTimes( fn ( PendingProcess $process ): bool => str_contains( $process->command, "'/opt/fake/bin/composer' config home" )
             && base_path() === $process->path
             && [ 'COMPOSER_HOME' => storage_path( 'composer' ) ] === $process->environment, 1 );
+    } );
+
+    it( 'runs when COMPOSER_BINARY takes precedence over an overridden install command', function (): void {
+        config()->set( 'cms.updates.composer_install_command', 'bin/custom-composer install' );
+        Process::fake();
+
+        expect( composerPreflightManager()->performUpdate() )->toBeTrue();
+
+        Process::assertRan( fn ( PendingProcess $process ): bool => str_contains( $process->command, "'/opt/fake/bin/composer' config home" ) );
     } );
 
     it( 'is skipped when the install command is overridden', function (): void {

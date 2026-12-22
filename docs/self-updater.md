@@ -243,11 +243,11 @@ A process that already has `HOME` or `COMPOSER_HOME` keeps using it, and this se
 
 ### Composer preflight
 
-Before step 1, `performUpdate()` runs `composer config home` with the environment the install will use. If it fails, the update stops with `UpdateException::composerPreflightFailed()`, which includes the command, exit code and output. Nothing has been changed on disk at that point, so there is nothing to roll back. A queued update is recorded as `failed` with the same message.
+Before step 1, `performUpdate()` runs `composer config home` with the environment the install will use. If it fails, the update stops with `UpdateException::composerPreflightFailed()`, which includes the command, exit code and output. Only the update lock file has been written at that point. The site and its code are unchanged, so there is nothing to roll back. A queued update is recorded as `failed` with the same message.
 
 Credentials in URLs, common secret keys and excerpts of invalid JSON files such as `auth.json` are masked in the Composer output the updater reports.
 
-The preflight doesn't use `composer --version`, because Composer prints its version without looking for a home directory. It is skipped when `cms.updates.composer_install_command` is overridden, since the framework can't turn a custom command into another Composer command.
+The preflight doesn't use `composer --version`, because Composer prints its version without looking for a home directory. It is skipped when `cms.updates.composer_install_command` is overridden and `COMPOSER_BINARY` is not set, since the framework can't turn a custom command into another Composer command. When `COMPOSER_BINARY` is set, the preflight and the install both use that binary.
 
 ## PHP interpreter used to invoke composer
 
