@@ -722,7 +722,7 @@ class ApplicationUpdateManagerTest extends TestCase
         file_put_contents( $target . '/app/Old.php', "<?php\n// old\n" );
 
         // The pre-update snapshot: it captured only the files that existed at
-        // version N. Clean relative names so rollback's extractTo restores them.
+        // version N.
         $backupPath = $tempRoot . '/backup.zip';
         $backup     = new ZipArchive;
         $this->assertTrue( true === $backup->open( $backupPath, ZipArchive::CREATE | ZipArchive::OVERWRITE ) );
@@ -3202,29 +3202,16 @@ class ApplicationUpdateManagerTest extends TestCase
         $zip->close();
 
         $manager = new class extends ApplicationUpdateManager {
-            public function restoreOnly( string $backupPath ): void
+            protected function verifyComposerBinaryAvailable(): void
             {
-                // Exercise the archive-restore half without shelling out to
-                // composer, which is covered by its own tests.
-                $zip = new ZipArchive;
-                $zip->open( $backupPath );
+            }
 
-                $excludePaths = config( 'cms.updates.exclude_from_update', [] );
-                $restore      = [];
+            protected function runComposerInstall(): void
+            {
+            }
 
-                for ( $i = 0; $i < $zip->numFiles; $i++ ) {
-                    $name      = (string) $zip->getNameIndex( $i );
-                    $canonical = $this->canonicalizeArchivePath( $name );
-
-                    if ( null === $canonical || '' === $canonical || $this->isPathExcluded( $canonical, $excludePaths ) ) {
-                        continue;
-                    }
-
-                    $restore[] = $name;
-                }
-
-                $zip->extractTo( base_path(), $restore );
-                $zip->close();
+            protected function clearCaches(): void
+            {
             }
         };
 
@@ -3232,7 +3219,7 @@ class ApplicationUpdateManagerTest extends TestCase
         app()->setBasePath( $target );
 
         try {
-            $manager->restoreOnly( $backupPath );
+            $manager->rollback( $backupPath );
 
             $this->assertSame( "APP_KEY=live\n", file_get_contents( $target . '/.env' ) );
             $this->assertFileExists( $target . '/app/Model.php' );
@@ -3547,9 +3534,9 @@ class ApplicationUpdateManagerTest extends TestCase
     }
 
     /**
-     * M2: a rollback whose `extractTo()` fails partway must throw rather than
+     * M2: a rollback whose extraction fails partway must throw rather than
      * report a clean restore. Pointing base_path() at a regular file makes
-     * `ZipArchive::extractTo()` return false.
+     * every entry fail.
      *
      * @since 2.8.0
      */
@@ -3586,17 +3573,14 @@ class ApplicationUpdateManagerTest extends TestCase
         app()->setBasePath( $fileAsBase );
 
         // A failed extraction must surface as a throw — never return normally
-        // and let the run be recorded as a clean rollback. Depending on the
-        // error handler it arrives either as our own `UpdateException` (the
-        // `extractTo()` return-value check) or as the warning-to-exception the
-        // failing syscall raises first; both are the correct "not silent"
-        // outcome.
+        // and let the run be recorded as a clean rollback.
         $threw = false;
 
         try {
             $manager->callRollback( $backup );
-        } catch ( Throwable $e ) {
+        } catch ( UpdateException $e ) {
             $threw = true;
+            $this->assertStringContainsString( 'app/Foo.php', $e->getMessage() );
         } finally {
             app()->setBasePath( $original );
             @unlink( $backup );

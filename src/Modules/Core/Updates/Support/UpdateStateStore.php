@@ -276,6 +276,28 @@ class UpdateStateStore
     }
 
     /**
+     * Record the files the last rollback could not restore (#477), or clear
+     * the list with an empty array.
+     *
+     * Only merged into an existing record, like
+     * {@see recordPhpReloadRequired()}.
+     *
+     * @since 2.19.2
+     *
+     * @param  array<int, array{entry: string, reason: string, target: string}>  $failures  Entries that failed.
+     */
+    public function recordRollbackFailures( array $failures ): void
+    {
+        $existing = $this->read();
+
+        if ( null === $existing || ( empty( $failures ) && ! isset( $existing['rollback_failures'] ) ) ) {
+            return;
+        }
+
+        $this->merge( ['rollback_failures' => array_values( $failures )] );
+    }
+
+    /**
      * Read the persisted state, or `null` when no update has been recorded or
      * the file is unreadable/corrupt.
      *

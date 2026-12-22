@@ -30,6 +30,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
+use RuntimeException;
 use Throwable;
 use ZipArchive;
 
@@ -642,6 +643,10 @@ class ApplicationUpdateManager
      * reinstates its `composer.json` and `composer.lock` and then runs
      * `composer install` against them.
      *
+     * An entry that cannot be written does not stop the restore. The rest are
+     * still written, then the failures are logged, recorded for
+     * `update:status`, and thrown together (#477).
+     *
      * @since 1.0.0
      *
      * @param  string  $backupPath  Path to backup ZIP
@@ -664,60 +669,47 @@ class ApplicationUpdateManager
             throw UpdateException::rollbackFailed( 'Could not open backup ZIP' );
         }
 
-        // Unlike extractUpdate(), rollback consulted no exclusion filter at
-        // all — so a backup ZIP carrying `.env` or `vendor/autoload.php`
-        // replaced the live copies, and `runComposerInstall()` below then
-        // executed scripts from the restored `composer.json`. Backups this
-        // framework writes never contain `.env` (they reuse the same exclusion
-        // list), but `update:rollback` will extract whatever ZIP it is
-        // pointed at.
-        $excludePaths = config( 'cms.updates.exclude_from_update', [] );
-        $restore      = [];
+        try {
+            // The restore is about to rewrite PHP files, so a reset recorded by
+            // an earlier run no longer holds. Clear it first, so a restore that
+            // fails before `resetOpcache()` below leaves `update:status` saying
+            // PHP-FPM needs a reload rather than showing that earlier run's
+            // reset (#429).
+            $this->opcacheResetMethod = null;
+            $this->phpReloadRequired  = true;
+            $this->state()->recordOpcacheReset( null );
+            $this->state()->recordRollbackFailures( [] );
 
-        for ( $i = 0; $i < $zip->numFiles; $i++ ) {
-            $name      = (string) $zip->getNameIndex( $i );
-            $canonical = $this->canonicalizeArchivePath( $name );
+            $entries = $this->restorableBackupEntries( $zip );
 
-            if ( null === $canonical || '' === $canonical ) {
-                continue;
+            if ( empty( $entries ) ) {
+                throw UpdateException::rollbackFailed(
+                    "the backup has no files to restore ( {$zip->numFiles} entries in {$backupPath}, all excluded or unsafe ); no files were restored",
+                );
             }
 
-            if ( $this->isPathExcluded( $canonical, $excludePaths ) ) {
-                Log::info( 'cms-framework: skipping an excluded entry while restoring a backup.', [
-                    'entry' => $name,
-                ] );
+            $this->assertDiskSpaceForRestore( $zip, $entries );
 
-                continue;
-            }
-
-            $restore[] = $name;
-        }
-
-        // `extractTo()` with an explicit entry list stays the right tool here:
-        // it was empirically confirmed safe against traversal — `..` and
-        // absolute paths stripped, symlink entries written as regular files,
-        // permission bits discarded. Only the exclusion filter was missing.
-        //
-        // Its return value is checked: `extractTo()` returns false on a
-        // mid-extraction failure (disk full, permission error), and swallowing
-        // that would let `update:status` report "the snapshot was restored
-        // successfully" over a half-restored tree — the exact false reassurance
-        // the `rolled_back` field exists to prevent.
-        // The restore is about to rewrite PHP files, so a reset recorded by an
-        // earlier run no longer holds. Clear it first, so a restore that fails
-        // before `resetOpcache()` below leaves `update:status` saying PHP-FPM
-        // needs a reload rather than showing that earlier run's reset (#429).
-        $this->opcacheResetMethod = null;
-        $this->phpReloadRequired  = true;
-        $this->state()->recordOpcacheReset( null );
-
-        if ( true !== $zip->extractTo( base_path(), $restore ) ) {
+            $failures = $this->restoreBackupEntries( $zip, $entries );
+        } finally {
             $zip->close();
-
-            throw UpdateException::rollbackFailed( 'backup extraction failed partway' );
         }
 
-        $zip->close();
+        if ( ! empty( $failures ) ) {
+            // The complete list goes to the log and the update record; the
+            // exception message only names the first few.
+            Log::critical( 'cms-framework: some files could not be restored from the backup. Restore them by hand.', [
+                'backup'      => $backupPath,
+                'failed'      => count( $failures ),
+                'total'       => count( $entries ),
+                'process_uid' => function_exists( 'posix_geteuid' ) ? posix_geteuid() : null,
+                'failures'    => $failures,
+            ] );
+
+            $this->state()->recordRollbackFailures( $failures );
+
+            throw UpdateException::rollbackEntriesFailed( $failures, count( $entries ), $backupPath );
+        }
 
         // Before invoking composer install, verify the resolved binary is
         // reachable. If it's not (e.g. PHP-FPM's PATH doesn't include composer
@@ -778,6 +770,312 @@ class ApplicationUpdateManager
         }
 
         $this->removeExtractionAdditions();
+    }
+
+    /**
+     * The backup entries a rollback should restore, keyed by archive index.
+     *
+     * The exclusion list applies here as it does on extraction. Backups this
+     * framework writes never contain `.env` or `vendor/`, but `update:rollback`
+     * extracts whatever ZIP it is pointed at, and `composer install` then runs
+     * scripts from the restored `composer.json`.
+     *
+     * Backups written by 2.7.1 through 2.19.1 name every entry with a leading
+     * `/`. canonicalizeArchivePath() rejects those as absolute, so the slash is
+     * dropped first; without that a rollback skipped the whole archive and
+     * failed (#477). `..` segments are still refused.
+     *
+     * @since 2.19.2
+     *
+     * @param  ZipArchive  $zip  Open backup archive.
+     *
+     * @return array<int, string> Canonical relative paths; a directory keeps its trailing slash.
+     */
+    protected function restorableBackupEntries( ZipArchive $zip ): array
+    {
+        $excludePaths = config( 'cms.updates.exclude_from_update', [] );
+        $entries      = [];
+
+        for ( $i = 0; $i < $zip->numFiles; $i++ ) {
+            $name       = (string) $zip->getNameIndex( $i );
+            $normalized = str_replace( '\\', '/', $name );
+            $canonical  = $this->canonicalizeArchivePath( ltrim( $normalized, '/' ) );
+
+            if ( null === $canonical || '' === $canonical ) {
+                Log::warning( 'cms-framework: skipping an entry with an unsafe path while restoring a backup.', [
+                    'entry' => $this->sanitizeForLog( $name ),
+                ] );
+
+                continue;
+            }
+
+            if ( $this->isPathExcluded( $canonical, $excludePaths ) ) {
+                Log::info( 'cms-framework: skipping an excluded entry while restoring a backup.', [
+                    'entry' => $this->sanitizeForLog( $name ),
+                ] );
+
+                continue;
+            }
+
+            $entries[ $i ] = str_ends_with( $normalized, '/' ) ? $canonical . '/' : $canonical;
+        }
+
+        return $entries;
+    }
+
+    /**
+     * Refuse a restore the disk has no room for, before any file is written.
+     *
+     * Counts how much the tree would grow rather than the backup's full size:
+     * most entries overwrite a file of about the same size, and a rollback that
+     * fits must not be refused on a nearly full disk.
+     *
+     * @since 2.19.2
+     *
+     * @param  ZipArchive  $zip  Open backup archive.
+     * @param  array<int, string>  $entries  Entries to restore, keyed by archive index.
+     *
+     * @throws UpdateException When there is not enough free space.
+     */
+    protected function assertDiskSpaceForRestore( ZipArchive $zip, array $entries ): void
+    {
+        $available = $this->availableDiskSpace( base_path() );
+
+        if ( null === $available ) {
+            return;
+        }
+
+        $required = 0;
+
+        foreach ( $entries as $index => $path ) {
+            $stat     = $zip->statIndex( $index );
+            $target   = base_path() . DIRECTORY_SEPARATOR . $path;
+            $required += false === $stat ? 0 : $stat['size'];
+            $required -= is_file( $target ) ? (int) filesize( $target ) : 0;
+        }
+
+        if ( $required > $available ) {
+            throw UpdateException::rollbackFailed( sprintf(
+                'not enough disk space to restore the backup ( about %s MB needed, %s MB free ); no files were restored',
+                number_format( $required / 1048576, 1 ),
+                number_format( $available / 1048576, 1 ),
+            ) );
+        }
+    }
+
+    /**
+     * Free disk space at a path, or null when it cannot be read.
+     *
+     * @since 2.19.2
+     *
+     * @param  string  $path  Path on the disk to check.
+     *
+     * @return float|null Free bytes, or null when unknown.
+     */
+    protected function availableDiskSpace( string $path ): ?float
+    {
+        if ( ! function_exists( 'disk_free_space' ) ) {
+            return null;
+        }
+
+        $available = @disk_free_space( $path );
+
+        return false === $available ? null : $available;
+    }
+
+    /**
+     * Restore backup entries one at a time, carrying on past any that fail.
+     *
+     * `ZipArchive::extractTo()` returns only a bool for the whole list, so it
+     * cannot say which entry failed or why (#477).
+     *
+     * @since 2.19.2
+     *
+     * @param  ZipArchive  $zip  Open backup archive.
+     * @param  array<int, string>  $entries  Entries to restore, keyed by archive index.
+     *
+     * @return array<int, array{entry: string, reason: string, target: string}> The entries that failed.
+     */
+    protected function restoreBackupEntries( ZipArchive $zip, array $entries ): array
+    {
+        $failures = [];
+
+        foreach ( $entries as $index => $path ) {
+            $target = base_path() . DIRECTORY_SEPARATOR . rtrim( $path, '/' );
+
+            // Read before the write, which can replace or remove the target.
+            $before = $this->describePathForDiagnostics( $target );
+
+            try {
+                $this->restoreBackupEntry( $zip, $index, $path, $target );
+            } catch ( Throwable $e ) {
+                // The entry is reported in its own field, so drop the prefix
+                // that repeats it.
+                $prefix = UpdateException::extractionEntryFailed( $path, '' )->getMessage();
+
+                $failures[] = [
+                    'entry'  => $this->sanitizeForLog( $path ),
+                    'reason' => $this->sanitizeForLog( str_replace( $prefix, '', $e->getMessage() ) ),
+                    'target' => $this->sanitizeForLog( $before ),
+                ];
+            }
+        }
+
+        return $failures;
+    }
+
+    /**
+     * Restore one backup entry.
+     *
+     * @since 2.19.2
+     *
+     * @param  ZipArchive  $zip  Open backup archive.
+     * @param  int  $index  Entry index in the archive.
+     * @param  string  $path  Canonical relative path; a trailing slash marks a directory.
+     * @param  string  $target  Absolute path to restore to.
+     *
+     * @throws UpdateException When the entry cannot be restored.
+     */
+    protected function restoreBackupEntry( ZipArchive $zip, int $index, string $path, string $target ): void
+    {
+        $basePath    = base_path();
+        $isDirectory = str_ends_with( $path, '/' );
+        $directory   = $isDirectory ? $target : dirname( $target );
+        $existing    = $this->nearestExistingPath( $directory );
+
+        // Checked before anything is created: a symlinked parent can point
+        // outside the application, and extraction bypasses `extractTo()`.
+        if ( ! $this->isPathWithinExtractRoot( $existing, $basePath ) ) {
+            throw UpdateException::extractionEntryFailed( $path, "{$existing} resolves outside the application directory" );
+        }
+
+        if ( ! is_dir( $existing ) ) {
+            throw UpdateException::extractionEntryFailed( $path, "{$existing} is a file where a directory should be" );
+        }
+
+        $reason = null;
+
+        if (
+            ! is_dir( $directory )
+            && ! $this->captureWarning( static fn (): bool => mkdir( $directory, 0755, true ), $reason )
+            && ! is_dir( $directory )
+        ) {
+            throw UpdateException::extractionEntryFailed( $path, $reason ?? "could not create {$directory}" );
+        }
+
+        if ( $isDirectory ) {
+            return;
+        }
+
+        if ( ! is_link( $target ) && is_dir( $target ) ) {
+            throw UpdateException::extractionEntryFailed( $path, 'a directory is in the way of the file' );
+        }
+
+        // Opening a named pipe for writing blocks until something reads it.
+        if ( ! is_link( $target ) && file_exists( $target ) && ! is_file( $target ) ) {
+            throw UpdateException::extractionEntryFailed( $path, 'what is at the path is not a regular file' );
+        }
+
+        // The snapshot recorded a regular file here, so a symlink that replaced
+        // it since is removed rather than written through.
+        if ( is_link( $target ) && ! $this->captureWarning( static fn (): bool => unlink( $target ), $reason ) ) {
+            throw UpdateException::extractionEntryFailed( $path, $reason ?? 'could not remove the symlink in its place' );
+        }
+
+        $stat        = $zip->statIndex( $index );
+        $entryStream = false === $stat ? false : $zip->getStreamIndex( $index );
+
+        if ( false === $entryStream ) {
+            throw UpdateException::extractionEntryFailed( $path, "could not read the entry from the backup ( {$zip->getStatusString()} )" );
+        }
+
+        $permissions = is_file( $target ) ? fileperms( $target ) : false;
+        $out         = $this->captureWarning( static fn () => fopen( $target, 'wb' ), $reason );
+
+        // A read-only file in a writable directory can still be replaced.
+        if ( false === $out ) {
+            $out = is_file( $target ) && @unlink( $target ) ? @fopen( $target, 'wb' ) : false;
+
+            if ( false === $out ) {
+                fclose( $entryStream );
+
+                throw UpdateException::extractionEntryFailed( $path, $reason ?? 'could not open the file for writing' );
+            }
+        }
+
+        $this->streamEntryToDisk( $entryStream, $out, $path, $target );
+
+        // A damaged entry can end its stream early without an error.
+        if ( hash_file( 'crc32b', $target ) !== sprintf( '%08x', $stat['crc'] ) ) {
+            throw UpdateException::extractionEntryFailed( $path, 'the restored file does not match the checksum in the backup' );
+        }
+
+        if ( false !== $permissions ) {
+            @chmod( $target, $permissions & 0777 );
+        }
+    }
+
+    /**
+     * Run a filesystem call and capture the warning it raises.
+     *
+     * `@` with `error_get_last()` does not work inside Laravel: its error
+     * handler treats a suppressed warning as handled, so PHP never records it.
+     *
+     * @since 2.19.2
+     *
+     * @param  callable  $operation  The call to run.
+     * @param  string|null  $message  Set to the warning's message, or null when there was none.
+     *
+     * @return mixed What the call returned.
+     */
+    protected function captureWarning( callable $operation, ?string &$message ): mixed
+    {
+        $message = null;
+
+        set_error_handler( static function ( int $level, string $error ) use ( &$message ): bool {
+            $message = $error;
+
+            return true;
+        } );
+
+        try {
+            return $operation();
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * Describe what is at a path: type, mode and owner. When nothing is there,
+     * describes the nearest parent, whose permissions decide whether the path
+     * can be created.
+     *
+     * @since 2.19.2
+     *
+     * @param  string  $path  Absolute path.
+     *
+     * @return string Description, e.g. `file, mode 0644, owner 1000:1000`.
+     */
+    protected function describePathForDiagnostics( string $path ): string
+    {
+        $stat = @lstat( $path );
+
+        if ( false === $stat ) {
+            $parent = $this->nearestExistingPath( dirname( $path ) );
+
+            return $parent === $path || ! file_exists( $parent )
+                ? 'missing'
+                : "missing; {$parent} is a " . $this->describePathForDiagnostics( $parent );
+        }
+
+        $type = match ( true ) {
+            is_link( $path ) => 'symlink to ' . ( @readlink( $path ) ?: 'an unreadable target' ),
+            is_dir( $path )  => 'directory',
+            is_file( $path ) => 'file',
+            default          => 'special file',
+        };
+
+        return sprintf( '%s, mode %04o, owner %d:%d', $type, $stat['mode'] & 07777, $stat['uid'], $stat['gid'] );
     }
 
     /**
@@ -1206,6 +1504,9 @@ class ApplicationUpdateManager
     /**
      * Create a backup of the current installation.
      *
+     * Throws unless a complete archive is on disk, so an update never goes on
+     * without the snapshot its rollback needs (#477).
+     *
      * @since 1.0.0
      *
      * @throws UpdateException
@@ -1233,9 +1534,31 @@ class ApplicationUpdateManager
 
         // Add all files except excluded paths
         $excludePaths = config( 'cms.updates.exclude_from_update', [] );
-        $this->addDirectoryToZip( $zip, base_path(), '', $excludePaths );
 
-        $zip->close();
+        try {
+            $this->addDirectoryToZip( $zip, base_path(), '', $excludePaths );
+        } catch ( Throwable $e ) {
+            // Drop the queued files first. PHP writes an open archive when it
+            // is destroyed, and `update:rollback` would pick that partial
+            // backup as the newest one.
+            $zip->unchangeAll();
+            $this->captureWarning( static fn (): bool => $zip->close(), $reason );
+
+            throw UpdateException::backupFailed( $backupPath, $this->sanitizeForLog( $e->getMessage() ) );
+        }
+
+        // The files are only read and written here, so this is where a full
+        // disk shows up.
+        if ( ! $this->captureWarning( static fn (): bool => $zip->close(), $reason ) ) {
+            File::delete( $backupPath );
+
+            throw UpdateException::backupFailed( $backupPath, $this->sanitizeForLog( $reason ?? 'the archive could not be saved' ) );
+        }
+
+        // Closing an archive with no files succeeds without writing one.
+        if ( ! is_file( $backupPath ) ) {
+            throw UpdateException::backupFailed( $backupPath, 'there were no files to back up' );
+        }
 
         $this->backupPath = $backupPath;
 
@@ -1252,6 +1575,8 @@ class ApplicationUpdateManager
      * @param  string  $sourcePath  Source directory path
      * @param  string  $localPath  Local path in ZIP
      * @param  array<string>  $excludePaths  Paths to exclude
+     *
+     * @throws RuntimeException When a file cannot be read.
      */
     protected function addDirectoryToZip( ZipArchive $zip, string $sourcePath, string $localPath, array $excludePaths ): void
     {
@@ -1279,8 +1604,9 @@ class ApplicationUpdateManager
                 continue;
             }
 
-            // Verify the resolved path starts with base_path() to prevent traversal issues
-            if ( ! str_starts_with( $filePath, $basePath ) ) {
+            // Verify the resolved path sits under base_path(). The separator
+            // matters: `/srv/app-shared` also starts with `/srv/app`.
+            if ( ! str_starts_with( $filePath, $basePath . DIRECTORY_SEPARATOR ) ) {
                 // File is outside base path (symlink or external) - log and skip
                 Log::warning( 'Skipping file outside base path during backup', [
                     'file'      => $filePath,
@@ -1298,8 +1624,15 @@ class ApplicationUpdateManager
                 continue;
             }
 
-            $zipPath = $localPath . DIRECTORY_SEPARATOR . $relativePath;
-            $zip->addFile( $filePath, $zipPath );
+            // No leading separator when `$localPath` is empty: rollback reads
+            // `/app/Foo.php` as an absolute path (#477).
+            $zipPath = '' === $localPath ? $relativePath : $localPath . DIRECTORY_SEPARATOR . $relativePath;
+
+            // Checked here because closing the archive reports an unreadable
+            // file without naming it.
+            if ( ! is_readable( $filePath ) || ! $zip->addFile( $filePath, $zipPath ) ) {
+                throw new RuntimeException( "could not read {$relativePath}" );
+            }
         }
     }
 
@@ -3861,7 +4194,7 @@ class ApplicationUpdateManager
         // maintenance mode, write a backup ZIP under `storage/`, and pull the
         // release archive to a temp file. A snapshot restore therefore has
         // nothing to undo, and when the restore itself trips (a truncated
-        // backup, a `ZipArchive::extractTo()` that returns false partway) it
+        // backup, a file that cannot be written) it
         // manufactures a scary `Rollback failed … Manual intervention
         // required` error over a completely clean tree — exactly what #336
         // reports for a `VerifyChecksum` refusal on a source that did not
