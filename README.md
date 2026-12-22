@@ -85,14 +85,16 @@ php artisan migrate
 Register a custom content type:
 
 ```php
-use ArtisanPackUI\CMSFramework\Features\ContentTypes\ContentTypeManager;
+use ArtisanPackUI\CMSFramework\Modules\ContentTypes\Managers\ContentTypeManager;
 
-app(ContentTypeManager::class)->register('product', [
-    'name' => 'Product',
-    'plural' => 'Products',
+app( ContentTypeManager::class )->register( [
+    'name'        => 'Products',
+    'slug'        => 'products',
+    'table_name'  => 'products',
+    'model_class' => \App\Models\Product::class,
     'description' => 'Products for the store',
-    'supports' => ['title', 'editor', 'thumbnail'],
-]);
+    'supports'    => [ 'title', 'editor', 'featured_image' ],
+] );
 ```
 
 ### Admin Pages
@@ -100,15 +102,15 @@ app(ContentTypeManager::class)->register('product', [
 Register a custom admin page:
 
 ```php
-use ArtisanPackUI\CMSFramework\Features\AdminPages\AdminPagesManager;
-
-app(AdminPagesManager::class)->addPage([
-    'title' => 'Custom Settings',
-    'slug' => 'custom-settings',
-    'callback' => function() {
-        return view('custom.settings');
-    }
-]);
+apAddAdminPage(
+    title: 'Custom Settings',
+    slug: 'custom-settings',
+    sectionSlug: null,
+    options: [
+        'action'     => [ \App\Http\Controllers\Admin\CustomSettingsController::class, 'index' ],
+        'capability' => 'access_admin_dashboard',
+    ],
+);
 ```
 
 ### Settings
@@ -116,32 +118,31 @@ app(AdminPagesManager::class)->addPage([
 Register and retrieve settings:
 
 ```php
-use ArtisanPackUI\CMSFramework\Features\Settings\SettingsManager;
+use ArtisanPackUI\CMSFramework\Modules\Settings\Enums\SettingType;
 
-// Register a setting
-app(SettingsManager::class)->register('site_name', 'My Awesome Site');
+// Register a setting with its default and sanitizer
+apRegisterSetting( 'shop.name', 'My Awesome Shop', fn ( $value ) => trim( (string) $value ), SettingType::String );
 
 // Get a setting
-$siteName = app(SettingsManager::class)->get('site_name');
+$shopName = apGetSetting( 'shop.name' );
 ```
 
 ### Customization with Hooks
 
-The CMS Framework uses hooks and filters for extensive customization:
+The CMS Framework uses hooks and filters for extensive customization. See the [hooks reference](docs/reference/hooks.md) for the full list:
 
 ```php
-// addFilter and addAction are global helper functions provided by the framework
+// addFilter and addAction are global helper functions from artisanpack-ui/hooks
 
-// Add a filter
-addFilter('ap.cms.migrations.directories', function($directories) {
-    $directories[] = __DIR__ . '/database/migrations';
-    return $directories;
-});
+// Change the URL of every post
+addFilter( 'ap.cmsFramework.post.permalink', function ( string $url, $post ): string {
+    return url( '/news/' . $post->slug );
+} );
 
-// Add an action
-addAction('ap.cms.after_content_save', function($content) {
-    // Do something after content is saved
-});
+// Run code after a post is published
+addAction( 'ap.cmsFramework.post.published', function ( $post ): void {
+    // Do something with the post
+} );
 ```
 
 #### Content-type lifecycle hooks *(new in 2.5.0)*

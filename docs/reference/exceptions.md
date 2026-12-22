@@ -111,8 +111,11 @@ use ArtisanPackUI\CMSFramework\Modules\Core\Updates\Exceptions\UpdateException;
 
 throw UpdateException::versionCheckFailed('Network timeout');
 throw UpdateException::downloadFailed($url);
-throw UpdateException::backupFailed($path);
+throw UpdateException::backupFailed($path, $reason); // $reason is optional (2.19.2)
 throw UpdateException::rollbackFailed($reason);
+throw UpdateException::rollbackEntriesFailed($failures, $total, $backupPath); // some files weren't restored (2.19.2)
+throw UpdateException::composerPreflightFailed($command, $exitCode, $detail); // Composer can't start (2.19.2)
+throw UpdateException::hostComposerBusy(); // another update, rollback or package install is running (2.19.2)
 ```
 
 ### Plugins Module

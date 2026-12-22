@@ -21,6 +21,11 @@ Then compare your published config files with the package's. New options aren't 
 
 The newest version is first. Read every section for a version newer than the one you have.
 
+### To 2.19.2
+
+- **Composer can create `storage/composer`.** The framework uses it as Composer's home when a process, such as a queue worker, has neither `HOME` nor `COMPOSER_HOME`. Add it to your `.gitignore`. If your site installs private packages, set `CMS_UPDATES_COMPOSER_HOME` to the Composer home that holds your `auth.json`. See [Composer home directory](self-updater.md#composer-home-directory-2192).
+- **Updates, rollbacks and plugin package installs can't overlap.** The second one to start is refused. Every user that runs one of them, such as the web server and cron users, needs to be able to read the [lock file](self-updater.md#concurrent-updates-271).
+
 ### To 2.18
 
 - **Installing, updating, activating and removing plugins or themes takes longer.** The framework now restarts queue workers and rebuilds the config, route and event caches before the request ends.

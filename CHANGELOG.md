@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.19.2] - 2026-12-22
+
 ### Fixed
 
 - **Queued updates run Composer when the worker has no `HOME`** ([#476](https://github.com/ArtisanPack-UI/cms-framework/issues/476)). Supervisor doesn't set `HOME` for the processes it starts, and Composer won't install without `HOME` or `COMPOSER_HOME`. An update run from such a queue worker failed at step 6, after the release had been extracted, and the rollback failed the same way. The self-updater and plugin package installs now run Composer with `COMPOSER_HOME` set to `storage/composer` when neither variable is set. The new `cms.updates.composer_home` setting (`CMS_UPDATES_COMPOSER_HOME`) changes that path. `performUpdate()` also runs `composer config home` before its first step and throws `UpdateException::composerPreflightFailed()` if it fails, so an environment where Composer can't start stops the update before the site changes. The check is skipped when `cms.updates.composer_install_command` is overridden and `COMPOSER_BINARY` is not set.
@@ -20,12 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 
 - **The docs follow the ArtisanPack UI documentation standard** ([#475](https://github.com/ArtisanPack-UI/cms-framework/issues/475)). Pages have kebab-case names, reference pages moved to `docs/reference/`, and moved pages list their old address so it can redirect. There are new Usage, Commands, Upgrading, FAQ and Troubleshooting pages. The hooks, functions, routes, REST API and configuration pages were corrected against the source. `UPGRADE-RBAC.md` now points to the Upgrading page. A Docs Lint workflow checks `docs/` on pull requests.
+- **The README's Quick Start examples work.** They used classes and hooks that don't exist in 2.x.
 
 ## [2.19.1] - 2026-12-12
 
 ### Fixed
 
-- **Custom content types and their taxonomies reach the visual editor's Query Loop** ([#483](https://github.com/ArtisanPack-UI/cms-framework/issues/483)). cms-framework registered custom content types as visual-editor resources but nothing else. The Query Loop's Post type picker offered only Posts and Pages, and its Filters panel listed no taxonomies for a custom content type. When visual-editor is installed, the bridge now adds each content type whose model uses `HasBlockContent` to the `ap.visualEditor.query.postTypes` options, under its own slug. It also adds the content type's taxonomies to visual-editor's `ap.visualEditor.taxonomies` registry (visual-editor 1.22.1+), bound to that type through `postTypes`. Taxonomies with `show_in_admin` off are skipped, and host config entries win. Term lists and filtering stay with the host's `ap.visualEditor.terms` and `ap.cmsFramework.query.taxQuery` listeners, since cms-framework doesn't store terms. See [Visual Editor Integration](docs/site-editor/Visual-Editor-Integration.md#content-type-auto-registration).
+- **Custom content types and their taxonomies reach the visual editor's Query Loop** ([#483](https://github.com/ArtisanPack-UI/cms-framework/issues/483)). cms-framework registered custom content types as visual-editor resources but nothing else. The Query Loop's Post type picker offered only Posts and Pages, and its Filters panel listed no taxonomies for a custom content type. When visual-editor is installed, the bridge now adds each content type whose model uses `HasBlockContent` to the `ap.visualEditor.query.postTypes` options, under its own slug. It also adds the content type's taxonomies to visual-editor's `ap.visualEditor.taxonomies` registry (visual-editor 1.22.1+), bound to that type through `postTypes`. Taxonomies with `show_in_admin` off are skipped, and host config entries win. Term lists and filtering stay with the host's `ap.visualEditor.terms` and `ap.cmsFramework.query.taxQuery` listeners, since cms-framework doesn't store terms. See [Visual Editor Integration](docs/site-editor/visual-editor-integration.md#content-type-auto-registration).
 
 ## [2.19.0] - 2026-12-12
 
