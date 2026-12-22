@@ -1,8 +1,9 @@
 ---
 title: Site Editor
+menu_order: 70
 ---
 
-# Site Editor Module
+# Site Editor
 
 The Site Editor module hosts the back-ends behind cms-framework's WordPress-style site-editor surface: templates, template parts, patterns, global styles, and menus. The module is consumed by the optional `artisanpack-ui/visual-editor` package via the `ap.visual-editor.*` filter family, but it also stands on its own as a REST surface that mirrors WordPress's `/wp/v2/*` shapes.
 
@@ -10,14 +11,14 @@ The Site Editor module hosts the back-ends behind cms-framework's WordPress-styl
 
 ## Site Editor Guides
 
-- [[site-editor/Getting Started]] — Module overview and how the file + DB authority chain works
-- [[site-editor/Templates]] — Templates and template parts (H1)
-- [[site-editor/Patterns]] — Synced and unsynced block patterns (H2)
-- [[site-editor/Global Styles]] — `theme.json`-driven styles, variations, and CSS emission (H3)
-- [[site-editor/Menus]] — Menus, menu items, and theme-declared locations (H4)
-- [[site-editor/Visual Editor Integration]] — Optional `artisanpack-ui/visual-editor` bridge, `HasBlockContent` adoption, and the `block_content` column
-- [[site-editor/API Reference]] — Full REST endpoint listing
-- [[site-editor/Hooks and Events]] — `ap.visual-editor.*` filters, resolvers, and the `@cmsGlobalStyles` Blade directive
+- [Getting Started](site-editor/getting-started.md) — Module overview and how the file + DB authority chain works
+- [Templates](site-editor/templates.md) — Templates and template parts (H1)
+- [Patterns](site-editor/patterns.md) — Synced and unsynced block patterns (H2)
+- [Global Styles](site-editor/global-styles.md) — `theme.json`-driven styles, variations, and CSS emission (H3)
+- [Menus](site-editor/menus.md) — Menus, menu items, and theme-declared locations (H4)
+- [Visual Editor Integration](site-editor/visual-editor-integration.md) — Optional `artisanpack-ui/visual-editor` bridge, `HasBlockContent` adoption, and the `block_content` column
+- [API Reference](site-editor/api-reference.md) — Full REST endpoint listing
+- [Hooks and Events](site-editor/hooks-and-events.md) — `ap.visual-editor.*` filters, resolvers, and the `@cmsGlobalStyles` Blade directive
 
 ## Overview
 
@@ -58,6 +59,6 @@ Migrations live at the package level (`database/migrations/`) and are loaded by 
 
 ## Permissions
 
-The `visual_editor.*` slugs (`access`, `posts.edit`, `pages.edit`, `templates.edit`, `template-parts.edit`, `patterns.edit`, `global-styles.edit` and `navigation.edit`) are seeded once by the parent `CMSFrameworkServiceProvider` when the `artisanpack-ui/visual-editor` package is installed; see [Visual Editor Integration](site-editor/Visual-Editor-Integration.md#permissions). The SiteEditor module itself does not register additional permissions. Its routes use `auth:sanctum` and, since 2.15.0, check the Site Editor abilities; see [Authorization](site-editor/API-Reference.md#authorization).
+The `visual_editor.*` slugs (`access`, `posts.edit`, `pages.edit`, `templates.edit`, `template-parts.edit`, `patterns.edit`, `global-styles.edit` and `navigation.edit`) are seeded once by the parent `CMSFrameworkServiceProvider` when the `artisanpack-ui/visual-editor` package is installed; see [Visual Editor Integration](site-editor/visual-editor-integration.md#permissions). The SiteEditor module itself does not register additional permissions. Its routes use `auth:sanctum` and, since 2.15.0, check the Site Editor abilities; see [Authorization](site-editor/api-reference.md#authorization).
 
 See the guides above for detailed module documentation.

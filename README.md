@@ -49,11 +49,12 @@ command:
 | File | Config key | Also published by |
 |---|---|---|
 | `config/artisanpack/cms-framework.php` | `artisanpack.cms-framework` | `artisanpack-package-config` |
+| `config/cms/admin.php` | `cms.admin` | `cms-admin-config` |
 | `config/cms/themes.php` | `cms.themes` | `cms-themes-config` |
 | `config/cms/plugins.php` | `cms.plugins` | `cms-plugins-config` |
 | `config/cms/updates.php` | `cms.updates` | `cms-updates-config` |
 
-The three `cms-*-config` tags each publish exactly the one file beside them, so
+The four `cms-*-config` tags each publish exactly the one file beside them, so
 you can take a single module's config in isolation. `artisanpack-package-config`
 is shared across the whole ArtisanPack UI ecosystem — it publishes this
 framework's config *and* the config of every other installed ArtisanPack UI
@@ -69,14 +70,13 @@ php artisan migrate
 
 📚 **[Complete Documentation](docs/)**
 
-- **[Installation Guide](docs/installation.md)** - Detailed installation and setup instructions
-- **[Configuration](docs/configuration.md)** - Configuration options and environment setup
-- **[Usage Guide](docs/usage.md)** - Comprehensive usage examples and tutorials
-- **[API Documentation](docs/api.md)** - Complete REST API reference
-- **[Migration Guide](docs/migration.md)** - Migrating from other CMS frameworks
-- **[Testing](docs/testing.md)** - Testing strategies and examples
-- **[Performance & Troubleshooting](docs/performance.md)** - Optimization and common issues
-- **[Contributing](docs/contributing.md)** - Development and contribution guidelines
+- **[Installation](docs/installation.md)** - Install and set up the framework
+- **[Getting Started](docs/getting-started.md)** - Create a role, an editor and a first post
+- **[Usage](docs/usage.md)** - Find the guide for what you want to do
+- **[Reference](docs/reference.md)** - Configuration, hooks, functions, commands and the REST API
+- **[Upgrading](docs/upgrading.md)** - Move to a newer version
+- **[Troubleshooting](docs/troubleshooting.md)** - Common problems and fixes
+- **[Contributing](CONTRIBUTING.md)** - Development and contribution guidelines
 
 ## Quick Start
 
@@ -382,13 +382,13 @@ The Themes module fires `doAction()` callbacks around `installFromZip()` and `ac
 
 | Hook | Fires | Payload | Throwing semantics |
 |------|-------|---------|--------------------|
-| `theme.installing` | After the ZIP is extracted and the manifest is validated, before the install is finalized. | `string $slug, array $manifest` | Throwing aborts the install; the extracted directory is rolled back. |
-| `theme.installed` | After the install completes and the discovery cache is cleared. | `string $slug, array $manifest` | Throwing propagates to the caller (install is already complete). |
-| `theme.activating` | After the target theme is resolved, before `themes.activeTheme` is updated. | `string $slug, array $manifest` | Throwing aborts activation; the active theme setting is not changed. |
-| `theme.activated` | After `themes.activeTheme` is updated and cache invalidation is attempted (including `view:clear`, which is logged-and-continued on failure). | `string $slug, array $manifest` | Throwing propagates to the caller (activation is already complete). |
+| `ap.cmsFramework.theme.installing` | After the ZIP is extracted and the manifest is validated, before the install is finalized. | `string $slug, array $manifest` | Throwing aborts the install; the extracted directory is rolled back. |
+| `ap.cmsFramework.theme.installed` | After the install completes and the discovery cache is cleared. | `string $slug, array $manifest` | Throwing propagates to the caller (install is already complete). |
+| `ap.cmsFramework.theme.activating` | After the target theme is resolved, before `themes.activeTheme` is updated. | `string $slug, array $manifest` | Throwing aborts activation; the active theme setting is not changed. |
+| `ap.cmsFramework.theme.activated` | After `themes.activeTheme` is updated and cache invalidation is attempted (including `view:clear`, which is logged-and-continued on failure). | `string $slug, array $manifest` | Throwing propagates to the caller (activation is already complete). |
 
 ```php
-addAction('theme.activated', function (string $slug, array $manifest): void {
+addAction('ap.cmsFramework.theme.activated', function (string $slug, array $manifest): void {
     // Seed pages, register navigation entries, etc.
 });
 ```
@@ -401,7 +401,7 @@ If you encounter issues with experimental features, please report them on our [i
 
 ## Contributing
 
-We welcome contributions! Please see **[Contributing Guide](docs/contributing.md)** for details on:
+We welcome contributions! Please see **[Contributing Guide](CONTRIBUTING.md)** for details on:
 
 - Development setup
 - Code style guidelines
@@ -415,11 +415,11 @@ If you discover a security vulnerability, please send an email to security@artis
 ## Credits
 
 - [Jacob Martella](https://github.com/jacobmartella)
-- [All Contributors](../../contributors)
+- [All Contributors](https://github.com/ArtisanPack-UI/cms-framework/graphs/contributors)
 
 ## License
 
-The MIT License (MIT). Please see [License File](LICENSE.md) for more information.
+The MIT License (MIT). Please see [License File](LICENSE) for more information.
 
 ## Changelog
 

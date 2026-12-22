@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An update stops when its backup isn't complete** ([#477](https://github.com/ArtisanPack-UI/cms-framework/issues/477)). An empty backup wrote no archive, and the update carried on with nothing to roll back to. The updater now throws `UpdateException::backupFailed()` before the download, with the reason and the name of any file it couldn't read. A failed backup never leaves a partial archive behind.
 - **Updates, rollbacks and plugin package installs no longer run at the same time** ([#489](https://github.com/ArtisanPack-UI/cms-framework/issues/489)). Updates and plugin package installs each had their own lock, and `update:rollback` had none, so they could change `composer.json`, `composer.lock` and `vendor/` together. An update could remove a package a plugin had just installed, or install something other than what the release shipped. All of them now take the updater's file lock, and whichever starts second is refused before it changes anything, with a message saying why. A plugin package install is also refused when the lock file can't be opened. The lock file can now belong to another user, such as root from a cron update, as long as it is readable. New `ApplicationUpdateManager::withRollbackLock()` and `UpdateException::hostComposerBusy()`.
 
+### Documentation
+
+- **The docs follow the ArtisanPack UI documentation standard** ([#475](https://github.com/ArtisanPack-UI/cms-framework/issues/475)). Pages have kebab-case names, reference pages moved to `docs/reference/`, and moved pages list their old address so it can redirect. There are new Usage, Commands, Upgrading, FAQ and Troubleshooting pages. The hooks, functions, routes, REST API and configuration pages were corrected against the source. `UPGRADE-RBAC.md` now points to the Upgrading page. A Docs Lint workflow checks `docs/` on pull requests.
+
 ## [2.19.1] - 2026-12-12
 
 ### Fixed

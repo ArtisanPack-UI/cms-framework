@@ -1,8 +1,9 @@
 ---
 title: Settings
+menu_order: 60
 ---
 
-# Settings Module
+# Settings
 
 The Settings module provides a lightweight, application‑wide key–value store with:
 - Declarative registration of settings (with defaults, types, and sanitization callbacks)
@@ -12,13 +13,13 @@ The Settings module provides a lightweight, application‑wide key–value store
 
 ## Settings Guides
 
-- [Getting Started](Settings-Getting-Started) — Quick intro and first setting
-- [Registering Settings](Settings-Registering-Settings) — Define defaults, types, and sanitizers
-- [Retrieving and Updating](Settings-Retrieving-And-Updating) — Read and write values at runtime
-- [Sanitization and Types](Settings-Sanitization-And-Types) — Ensure clean, typed input
-- [Hooks and Events](Settings-Hooks-And-Events) — `ap.settings.registeredSettings` filter
-- [Database and Migrations](Settings-Database-And-Migrations) — Storage schema and considerations
-- [[settings/Site Settings]] — Built-in `site.*` settings and the WP-shape `/api/v1/settings/site` endpoint *(2.0.0)*
+- [Getting Started](settings/getting-started.md) — Quick intro and first setting
+- [Registering Settings](settings/registering-settings.md) — Define defaults, types, and sanitizers
+- [Retrieving and Updating](settings/retrieving-and-updating.md) — Read and write values at runtime
+- [Sanitization and Types](settings/sanitization-and-types.md) — Ensure clean, typed input
+- [Hooks and Events](settings/hooks-and-events.md) — `ap.settings.registeredSettings` filter
+- [Database and Migrations](settings/database-and-migrations.md) — Storage schema and considerations
+- [Site Settings](settings/site-settings.md) — Built-in `site.*` settings and the WP-shape `/api/v1/settings/site` endpoint *(2.0.0)*
 
 ## Overview
 
@@ -27,6 +28,7 @@ Settings are discovered via a filter and stored in the database. You register se
 ### Quick Example
 
 ```php
+use ArtisanPackUI\CMSFramework\Modules\Settings\Enums\SettingType;
 use function apRegisterSetting;
 use function apGetSetting;
 use function apUpdateSetting;
@@ -36,7 +38,7 @@ apRegisterSetting(
     key: 'site.title',
     defaultValue: 'My Site',
     callback: fn ($value) => trim((string) $value),
-    type: 'string'
+    type: SettingType::String
 );
 
 // Retrieve (uses stored value, registered default, or explicit fallback)
