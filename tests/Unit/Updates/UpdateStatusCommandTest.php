@@ -288,6 +288,51 @@ class UpdateStatusCommandTest extends TestCase
     }
 
     /**
+     * Regression for #477: every file the rollback could not restore is listed
+     * with its reason.
+     *
+     * @since 2.19.2
+     */
+    public function test_lists_the_files_a_rollback_could_not_restore(): void
+    {
+        $store = new UpdateStateStore;
+        $store->begin( '2.0.0', '1.0.0' );
+        $store->markStatus( UpdateRunStatus::Failed, 'Composer install failed' );
+        $store->markRollback( false, 'Rollback failed' );
+        $store->recordRollbackFailures( [
+            ['entry' => 'app/A.php', 'reason' => 'Permission denied', 'target' => 'file, mode 0444, owner 0:0'],
+            ['entry' => 'app/<info>B.php', 'reason' => 'a directory is in the way of the file', 'target' => 'directory, mode 0755, owner 0:0'],
+        ] );
+
+        $this->artisan( 'update:status' )
+            ->expectsOutputToContain( 'app/A.php: Permission denied ( file, mode 0444, owner 0:0 )' )
+            ->expectsOutputToContain( 'app/<info>B.php: a directory is in the way' )
+            ->assertFailed();
+    }
+
+    /**
+     * A malformed failure list must not break the command, and a rollback that
+     * starts over clears the list.
+     *
+     * @since 2.19.2
+     */
+    public function test_ignores_a_malformed_or_cleared_rollback_failure_list(): void
+    {
+        $store = new UpdateStateStore;
+        $store->begin( '2.0.0', '1.0.0' );
+        $store->markStatus( UpdateRunStatus::Failed, 'x' );
+        $store->recordRollbackFailures( ['not-an-array'] );
+
+        $this->artisan( 'update:status' )
+            ->doesntExpectOutputToContain( 'could not restore' )
+            ->assertFailed();
+
+        $store->recordRollbackFailures( [] );
+
+        $this->assertSame( [], $store->read()['rollback_failures'] );
+    }
+
+    /**
      * The successful-rollback case must still say so.
      *
      * @since 2.7.1

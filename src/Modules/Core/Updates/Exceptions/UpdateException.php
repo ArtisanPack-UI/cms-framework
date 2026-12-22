@@ -372,6 +372,35 @@ class UpdateException extends CMSFrameworkException
     }
 
     /**
+     * Some files could not be restored from the backup.
+     *
+     * Names the first five. The log and `update:status` have the full list.
+     *
+     * @since 2.19.2
+     *
+     * @param  array<int, array{entry: string, reason: string, target: string}>  $failures  Entries that failed.
+     * @param  int  $total  Entries the rollback tried to restore.
+     * @param  string  $backupPath  Path to the backup ZIP.
+     */
+    public static function rollbackEntriesFailed( array $failures, int $total, string $backupPath ): self
+    {
+        $shown = array_map(
+            static fn ( array $failure ): string => "{$failure['entry']}: {$failure['reason']} ( target: {$failure['target']} )",
+            array_slice( $failures, 0, 5 ),
+        );
+        $more  = count( $failures ) - count( $shown );
+
+        return self::rollbackFailed( sprintf(
+            '%d of %d files could not be restored from %s — %s%s',
+            count( $failures ),
+            $total,
+            $backupPath,
+            implode( '; ', $shown ),
+            $more > 0 ? "; and {$more} more, listed in the log" : '',
+        ) );
+    }
+
+    /**
      * No update available.
      *
      * @since 1.0.0
